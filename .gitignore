@@ -1,0 +1,10 @@
+# Data customer asli (PDF JO) dan tesnya: hanya di komputer lokal.
+tests/lokal/
+*.pdf
+*.PDF
+
+# Pengaturan alat & lingkungan lokal
+.claude/
+.vercel/
+.env*
+node_modules/

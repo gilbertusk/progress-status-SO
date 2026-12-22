@@ -1,0 +1,7 @@
+# Hanya file aplikasi (index.html, css/, js/) yang perlu diunggah ke Vercel.
+tests/
+supabase/
+docs/
+.claude/
+package.json
+README.md

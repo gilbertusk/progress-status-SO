@@ -1,0 +1,233 @@
+/* Layar 2: Scan Operator */
+
+
+.scan-tata {
+  display: grid;
+  grid-template-columns: minmax(0, 520px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.scan-pilihan {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.scan-cari {
+  display: flex;
+  gap: 8px;
+}
+
+.scan-cari input {
+  flex: 1;
+  font-size: 1.15rem;
+  text-transform: uppercase;
+}
+
+.kartu-jo-scan {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin: 16px 0 12px;
+  padding: 14px;
+  border-radius: var(--radius);
+  background: #f3f5f7;
+}
+
+.ikon-qr {
+  position: relative;
+  flex: none;
+  width: 76px;
+  height: 76px;
+  border: 3px solid var(--teks);
+  border-radius: 4px;
+  background:
+    linear-gradient(var(--teks), var(--teks)) 40px 40px / 12px 12px no-repeat,
+    linear-gradient(var(--teks), var(--teks)) 30px 10px / 8px 20px no-repeat,
+    linear-gradient(var(--teks), var(--teks)) 54px 54px / 14px 8px no-repeat;
+}
+
+.ikon-qr::before,
+.ikon-qr::after {
+  content: "";
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border: 5px solid var(--teks);
+}
+
+.ikon-qr::before { top: 4px; left: 4px; }
+.ikon-qr::after { bottom: 4px; left: 4px; }
+
+.scan-jo-no {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+.scan-jo-detail {
+  color: var(--redup);
+}
+
+.tombol-tumpuk {
+  display: grid;
+  gap: 10px;
+}
+
+.pesan {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-kecil);
+  font-weight: 600;
+}
+
+.pesan-galat {
+  background: #fdeceb;
+  color: #8f1717;
+  border-left: 5px solid var(--bahaya);
+}
+
+.pesan-info {
+  background: #e8f1fa;
+  color: #144c7c;
+  border-left: 5px solid var(--fokus);
+}
+
+.alasan-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 10px 0;
+}
+
+.alasan-grid .tombol {
+  min-height: 54px;
+}
+
+.form-selesai {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 10px 0;
+}
+
+.form-selesai input {
+  font-size: 1.4rem;
+  font-weight: 700;
+}
+
+.aturan {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-kecil);
+  background: var(--navy-900);
+  color: #fff;
+  font-size: 0.88rem;
+}
+
+.aturan strong {
+  display: block;
+  letter-spacing: 0.04em;
+}
+
+.daftar-antrean {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.daftar-antrean li + li {
+  border-top: 1px solid var(--garis-lembut);
+}
+
+.item-antrean {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 12px 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-kecil);
+}
+
+.item-antrean:hover {
+  background: #f1f4f7;
+}
+
+.item-urut {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--navy-100);
+  font-weight: 800;
+}
+
+.item-dimesin .item-urut {
+  background: var(--mulai);
+  color: #fff;
+}
+
+.item-giliran .item-urut {
+  background: var(--navy-800);
+  color: #fff;
+}
+
+.item-judul {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-weight: 700;
+}
+
+.item-sub {
+  color: var(--redup);
+  font-size: var(--teks-kecil);
+}
+
+
+.baris-input {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.baris-input input {
+  flex: 1;
+}
+
+.item-teks {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.catatan-qty {
+  margin: 0 0 12px;
+  color: var(--navy-700);
+  font-weight: 600;
+}
+
+/* ----------------------------------------------------------- responsif
+   Harus di akhir file ini: dasar.css dimuat lebih dulu, jadi aturan di sana kalah. */
+
+@media (max-width: 960px) {
+  .scan-tata {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .scan-pilihan {
+    grid-template-columns: 1fr;
+  }
+}
