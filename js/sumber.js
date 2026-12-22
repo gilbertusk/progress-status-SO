@@ -13,25 +13,23 @@
   const D = root.Domain;
   const Peta = root.PetaSupabase;
 
-  const TABEL_REALTIME = ['jo', 'langkah', 'riwayat_scan', 'antrean_tersimpan'];
+  const TABEL_REALTIME = ['jo', 'langkah', 'scan_event'];
   const JEDA_MUAT_ULANG_MS = 300;
   const HARI_RIWAYAT_TERKIRIM = 30;
   const BATAS_RIWAYAT_SCAN = 500;
-  const BATAS_LOG_URUTAN = 200;
-  const BATAS_JO = 2000;
-  const ZONA_PABRIK = 'Asia/Jakarta';
+  const BATAS_JO = 5000;
   const JEDA_GALAT_MUAT_MS = 60000;
-  const STATE_KOSONG = Object.freeze({ mesin: [], jo: [], antrean: {}, riwayat: [], logUrutan: [] });
+  const STATE_KOSONG = Object.freeze({ proses: [], mesin: [], jo: [], riwayat: [] });
 
   // ------------------------------------------------------------ mode demo
 
+  /** Tiap aksi mengembalikan { state, hasil }; hasil.ok === false berarti ditolak (tetap tercatat). */
+  const BERHASIL = Object.freeze({ ok: true, pesan: '', duplikat: false });
   const AKSI_LOKAL = {
-    buatJo: (s, now, data) => D.tambahJo(s, data, now),
-    aturKesiapan: (s, now, { noJo, kunci, nilai }) => D.aturKesiapan(s, noJo, kunci, nilai),
-    aturPentingTL: (s, now, { noJo, nilai }) => D.aturPentingTL(s, noJo, nilai),
-    scan: (s, now, perintah) => D.terapkanAksi(s, perintah, now),
-    ubahUrutan: (s, now, perintah) => D.ubahUrutan(s, perintah, now),
-    tetapkanJadwal: (s, now, perintah) => D.tetapkanJadwal(s, perintah, now),
+    buatJo: (s, now, data) => ({ state: D.tambahJo(s, data, now), hasil: BERHASIL }),
+    aturKesiapan: (s, now, { noJo, kunci, nilai }) => ({ state: D.aturKesiapan(s, noJo, kunci, nilai), hasil: BERHASIL }),
+    aturPenting: (s, now, { noJo, nilai }) => ({ state: D.aturPentingPpic(s, noJo, nilai), hasil: BERHASIL }),
+    scan: (s, now, perintah) => D.prosesScan(s, perintah, now),
   };
 
   function buatSumberLokal() {
@@ -44,7 +42,9 @@
       pengguna: () => null,
       async aksi(nama, argumen) {
         if (!Object.hasOwn(AKSI_LOKAL, nama)) throw new Error(`Aksi ${nama} tidak dikenal.`);
-        Store.set(AKSI_LOKAL[nama](Store.get(), new Date(), argumen));
+        const { state, hasil } = AKSI_LOKAL[nama](Store.get(), new Date(), argumen);
+        if (state !== Store.get()) Store.set(state);
+        return hasil;
       },
       masuk: async () => {},
       keluar: async () => {},
@@ -83,7 +83,24 @@
       await berhentiLangganan();
       beritahu();
       penanganGalat(pesan);
-      await klien.auth.signOut();
+      await klien.auth.signOut({ scope: 'local' });
+    }
+
+    /** Supabase membatasi baris per permintaan (bawaan 1.000), jadi diambil bertahap sampai habis. */
+    async function muatJo(batasTerkirim) {
+      const kumpulan = [];
+      for (;;) {
+        const { data, error, count } = await klien
+          .from('jo')
+          .select('*, langkah(*), jo_item(*), jo_material(*)', { count: 'exact' })
+          .or(`terkirim_at.is.null,terkirim_at.gte.${batasTerkirim}`)
+          .order('dibuat_at', { ascending: false })
+          .order('no_jo')
+          .range(kumpulan.length, BATAS_JO - 1);
+        if (error) return { data: null, error };
+        kumpulan.push(...data);
+        if (!data.length || kumpulan.length >= Math.min(count, BATAS_JO)) return { data: kumpulan, error: null };
+      }
     }
 
     async function muatSemua() {
@@ -92,30 +109,23 @@
       const hasil = await Promise.all([
         klien.from('proses').select('nama,tahap,urut'),
         klien.from('mesin').select('id,nama,proses,kapasitas_per_jam,aktif'),
-        klien.from('profil').select('id,nama,peran,aktif'),
-        klien
-          .from('jo')
-          .select('*, langkah(*), jo_material(*)')
-          .or(`terkirim_at.is.null,terkirim_at.gte.${batasTerkirim}`)
-          .order('dibuat_at', { ascending: false })
-          .limit(BATAS_JO),
-        klien.from('riwayat_scan').select('*').order('at', { ascending: false }).limit(BATAS_RIWAYAT_SCAN),
-        klien.from('antrean_tersimpan').select('*').eq('tanggal', Peta.tanggalDiZona(new Date(), ZONA_PABRIK)),
-        klien.from('log_urutan').select('*').order('at', { ascending: false }).limit(BATAS_LOG_URUTAN),
+        klien.from('profil').select('id,nama,peran,area,aktif'),
+        muatJo(batasTerkirim),
+        klien.from('scan_event').select('*').order('id', { ascending: false }).limit(BATAS_RIWAYAT_SCAN),
       ]);
       // Muatan yang lebih baru sudah dimulai, atau pengguna sudah keluar: buang hasil ini.
       if (nomor !== nomorMuat || !pengguna) return;
       const galat = hasil.find((h) => h.error);
       if (galat) throw gagal(galat.error);
-      const [proses, mesin, profil, jo, riwayat, antrean, logUrutan] = hasil.map((h) => h.data);
+      const [proses, mesin, profil, jo, riwayat] = hasil.map((h) => h.data);
       const saya = profil.find((p) => p.id === pengguna.id);
       if (!saya || !saya.aktif) {
         await keluarPaksa('Akun ini dinonaktifkan. Hubungi Admin PPIC.');
         return;
       }
-      pengguna = { id: saya.id, nama: saya.nama, peran: saya.peran };
+      pengguna = { id: saya.id, nama: saya.nama, peran: saya.peran, area: saya.area || [] };
       if (jo.length >= BATAS_JO) penanganGalat(`Hanya ${BATAS_JO} JO terbaru yang ditampilkan.`);
-      state = Peta.keState({ proses, mesin, profil, jo, riwayat, antrean, logUrutan });
+      state = Peta.keState({ proses, mesin, profil, jo, riwayat });
       beritahu();
     }
 
@@ -156,13 +166,19 @@
     }
 
     async function pakaiSesi(user) {
-      const { data, error } = await klien.from('profil').select('id,nama,peran,aktif').eq('id', user.id).maybeSingle();
-      if (error || !data || !data.aktif) {
-        await klien.auth.signOut();
-        throw new Error(error ? Peta.pesanGalat(error) : 'Akun belum terdaftar atau tidak aktif. Hubungi Admin PPIC.');
+      const { data, error } = await klien.from('profil').select('id,nama,peran,area,aktif').eq('id', user.id).maybeSingle();
+      if (error) throw gagal(error); // gangguan jaringan bukan alasan untuk mengeluarkan pengguna
+      if (!data || !data.aktif) {
+        await klien.auth.signOut({ scope: 'local' });
+        throw new Error('Akun belum terdaftar atau tidak aktif. Hubungi Admin PPIC.');
       }
-      pengguna = { id: data.id, nama: data.nama, peran: data.peran };
-      await muatSemua();
+      pengguna = { id: data.id, nama: data.nama, peran: data.peran, area: data.area || [] };
+      try {
+        await muatSemua();
+      } catch (err) {
+        kosongkanSesi();
+        throw err;
+      }
       berlangganan();
     }
 
@@ -196,9 +212,9 @@
       pengguna: () => pengguna,
       async aksi(nama, argumen) {
         const [fungsi, args] = Peta.aksiKeRpc(nama, argumen);
-        const { error } = await klien.rpc(fungsi, args);
+        const { data, error } = await klien.rpc(fungsi, args);
         if (error) {
-          jadwalkanMuat(); // data di layar mungkin sudah usang (mis. antrean diubah orang lain)
+          jadwalkanMuat(); // data di layar mungkin sudah usang (mis. JO sudah di-scan orang lain)
           throw gagal(error);
         }
         try {
@@ -208,6 +224,7 @@
           penanganGalat(`Tersimpan, tetapi tampilan belum diperbarui: ${err.message}`);
           jadwalkanMuat();
         }
+        return Peta.keHasil(data);
       },
       async masuk(nik, pin) {
         const email = Peta.emailDariNik(nik, konfig.domainEmailNik);
@@ -218,7 +235,7 @@
       async keluar() {
         kosongkanSesi();
         await berhentiLangganan();
-        const { error } = await klien.auth.signOut();
+        const { error } = await klien.auth.signOut({ scope: 'local' });
         if (error) throw gagal(error);
       },
       reset() {

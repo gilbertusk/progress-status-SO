@@ -25,6 +25,7 @@
       { class: 'impor-hasil' },
       h('p', { class: 'impor-judul' }, h('strong', null, 'Terbaca dari '), namaFile),
       h('dl', { class: 'daftar-info' }, pasangan.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+      UI.tabelRincian(data.rincian),
       data.material.length
         ? h(
             'div',
@@ -45,10 +46,10 @@
   }
 
   /**
-   * @param {{ mesin: () => Array, onTerbaca: (hasil: {data: object, peringatan: string[], namaFile: string}) => void }} opsi
+   * @param {{ proses: () => Array, onTerbaca: (hasil: {data: object, peringatan: string[], namaFile: string}) => void }} opsi
    * @returns {{ el: HTMLElement, kosongkan: () => void }}
    */
-  function buatImporPdf({ mesin, onTerbaca }) {
+  function buatImporPdf({ proses: daftarProses, onTerbaca }) {
     const input = h('input', { type: 'file', id: ID_FILE, accept: 'application/pdf,.pdf', class: 'sr-only' });
     const status = h('div', { class: 'impor-status', 'aria-live': 'polite' });
     const zona = h(
@@ -74,7 +75,7 @@
       status.replaceChildren(h('p', { class: 'catatan' }, `Membaca ${file.name}…`));
       try {
         const halaman = await root.PdfTeks.ekstrakTeks(new Uint8Array(await file.arrayBuffer()));
-        const hasil = root.BacaJo.bacaJo(halaman, mesin());
+        const hasil = root.BacaJo.bacaJo(halaman, daftarProses());
         status.replaceChildren(ringkasan(file.name, hasil));
         onTerbaca({ ...hasil, namaFile: file.name });
         UI.toast(`Data JO dari ${file.name} sudah diisikan. Periksa lalu simpan.`);

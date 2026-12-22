@@ -4,7 +4,7 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { ekstrakTeks } = require('../js/pdf-teks.js');
 const BacaJo = require('../js/baca-jo.js');
-const { MESIN } = require('../js/data.js');
+const { PROSES } = require('../js/data.js');
 
 describe('ekstrakTeks', () => {
   it('menolak file yang bukan PDF', async () => {
@@ -42,12 +42,10 @@ describe('ekstrakTeks pada PDF rusak atau aneh', () => {
     assert.equal(teksHalaman(hasil[0]), 'Halo');
   });
 
-  it('hanya membaca halaman pertama sesuai urutan /Kids, bukan nomor objek', async () => {
-    const hasil = await ekstrakTeks(
-      pdf(...katalog('5 0 R 3 0 R'), halaman(3, 4), stream(4, 'BT (dua) Tj ET'), halaman(5, 6), stream(6, 'BT (satu) Tj ET')),
-    );
-    assert.equal(hasil.length, 1);
-    assert.equal(teksHalaman(hasil[0]), 'satu');
+  it('membaca semua halaman sesuai urutan /Kids, bukan nomor objek', async () => {
+    const isi = pdf(...katalog('5 0 R 3 0 R'), halaman(3, 4), stream(4, 'BT (dua) Tj ET'), halaman(5, 6), stream(6, 'BT (satu) Tj ET'));
+    assert.deepEqual((await ekstrakTeks(isi)).map(teksHalaman), ['satu', 'dua']);
+    assert.deepEqual((await ekstrakTeks(isi, { maksHalaman: 1 })).map(teksHalaman), ['satu']);
   });
 
   it('escape literal: backslash di akhir dan sambungan baris tidak menambah teks', async () => {
@@ -73,14 +71,21 @@ describe('aturan baca', () => {
   });
 
   it('alur tanpa QC di akhir ditambah QC dan diberi peringatan', () => {
-    const { langkah, peringatan } = BacaJo.alurDariSpec('WOVEN >> LASER', MESIN);
+    const { langkah, peringatan } = BacaJo.alurDariSpec('WOVEN >> LASER', PROSES);
     assert.deepEqual(langkah.map((l) => l.proses), ['Woven', 'Laser', 'QC']);
     assert.ok(peringatan.some((p) => /QC/.test(p)));
   });
 
+  it('area Plat ditambahkan hanya untuk proses cetak yang butuh plat, dan tidak dua kali', () => {
+    const rute = (spec) => BacaJo.alurDariSpec(spec, PROSES).langkah.map((l) => l.proses);
+    assert.deepEqual(rute('FLEXO PRINT CYLINDER 52 >> SLITTING >> HOTCUT >> QC >> PACK'), ['Plat', 'Flexo', 'Slitting', 'Hot Cut', 'QC']);
+    assert.deepEqual(rute('PLAT >> FLEXO >> QC'), ['Plat', 'Flexo', 'QC']);
+    assert.deepEqual(rute('DTF >> QC'), ['DTF', 'QC']);
+  });
+
   it('proses yang tidak dikenal masuk peringatan', () => {
-    const { langkah, peringatan } = BacaJo.alurDariSpec('FLEXO >> EMBOSS >> QC', MESIN);
-    assert.deepEqual(langkah.map((l) => l.proses), ['Flexo', 'QC']);
+    const { langkah, peringatan } = BacaJo.alurDariSpec('FLEXO >> EMBOSS >> QC', PROSES);
+    assert.deepEqual(langkah.map((l) => l.proses), ['Plat', 'Flexo', 'QC']);
     assert.ok(peringatan.some((p) => /EMBOSS/.test(p)));
   });
 
@@ -100,6 +105,69 @@ describe('aturan baca', () => {
 
   it('PDF yang bukan JO memberi galat jelas', () => {
     const halaman = [{ lebar: 595, tinggi: 842, item: [{ teks: 'Faktur', x: 10, y: 10, ukuran: 9, blok: 1 }] }];
-    assert.throws(() => BacaJo.bacaJo(halaman, MESIN), /bukan Job Order/);
+    assert.throws(() => BacaJo.bacaJo(halaman, PROSES), /bukan Job Order/);
+  });
+});
+
+describe('bacaJo dengan beberapa ukuran dalam satu JO', () => {
+  let blok = 0;
+  const t = (x, y, teks, ukuran = 9) => ({ x, y, teks, ukuran, blok: (blok += 1) });
+  const barisItem = (y, kode, ukuran, qty, spec = ['SCREEN PRINT >>', 'CENTRE FOLD >> QC >>', 'PACK']) => [
+    t(34, y, kode), t(91, y - 11, 'LABEL CONTOH PUTIH'), t(91, y, 'UKURAN EROPA'), t(91, y + 10, ukuran),
+    t(290, y - 5, 'Factory'), t(367, y, qty), t(470, y, `${qty}PCS`),
+    ...spec.map((s, i) => t(91, y + 22 + i * 11, s)), t(91, y + 61, '15 X 84'),
+    t(65, y + 94, 'Kode Barang'), t(239, y + 94, 'Nama Barang'), t(407, y + 88, 'Jumlah Yang'), t(514, y + 94, 'Satuan'),
+    t(71, y + 125, 'SF000001'), t(167, y + 125, 'PITA PUTIH [WOVEN >> QC]'), t(419, y + 125, '10,5'), t(517, y + 125, 'Meter'),
+    t(183, y + 160, 'Grand Total'), t(416, y + 160, '10,5'),
+  ];
+  const total = (y, jumlah, qtyPo) => [t(136, y, `Grand Total (${jumlah} item(s))`), t(335, y - 11, 'Qty Produksi'), t(407, y - 11, 'Qty PO'), t(349, y + 15, qtyPo), t(408, y + 15, qtyPo)];
+  const kepala = [
+    t(99, 36, 'JOB ORDER', 18), t(64, 49, 'PT CONTOH'), t(194, 49, ' / '), t(204, 49, 'ABC-540-'), t(101, 60, 'PO202601010001'),
+    t(368, 38, 'ABC01/0001', 27), t(231, 75, 'TTD & TGL '), t(329, 75, '06/01/2026 '),
+    t(459, 75, 'Tanggal selesai produksi'), t(478, 102, '16/01/2026', 12), t(465, 113, 'JO260106000000001'), t(37, 77, 'KET. TAMBAHAN:'),
+    t(39, 153, 'Item Code'), t(91, 148, 'Nama Barang (FG) / Dimensi'), t(297, 148, 'Lokasi'), t(347, 153, 'Qty. SO'), t(394, 153, 'Qty Produksi'), t(464, 148, 'Qty. BOM'), t(523, 153, 'Kode File'),
+  ];
+  const hal = (item) => ({ lebar: 595, tinggi: 842, item });
+  const baca = (...halaman) => BacaJo.bacaJo(halaman, PROSES);
+  const contoh = () => baca(hal([...kepala, ...barisItem(183, 'FG001', 'S', '4.860'), ...barisItem(399, 'FG002', 'M', '5.196')]), hal([...barisItem(43, 'FG003', 'XL', '2.319'), ...total(250, 3, '12.375')]));
+
+  it('mengambil semua ukuran, termasuk yang ada di halaman 2, dan menjumlahkan qty', () => {
+    const { data, peringatan } = contoh();
+    assert.deepEqual(data.rincian.map((r) => [r.kode, r.qty, r.ukuran]), [['FG001', 4860, '15 X 84'], ['FG002', 5196, '15 X 84'], ['FG003', 2319, '15 X 84']]);
+    assert.equal(data.qty, 12375);
+    assert.equal(data.item, 'LABEL CONTOH PUTIH UKURAN EROPA (S, M, XL)');
+    assert.equal(data.spec, 'SCREEN PRINT >> CENTRE FOLD >> QC >> PACK');
+    assert.deepEqual(data.langkah.map((l) => l.proses), ['Plat', 'Screen', 'Centre Fold', 'QC']);
+    assert.deepEqual(data.material, [{ kode: 'SF000001', nama: 'PITA PUTIH [WOVEN >> QC]', jumlah: 31.5, satuan: 'Meter' }]);
+    assert.ok(!peringatan.some((p) => /tidak cocok/.test(p)));
+  });
+
+  it('nomor PO yang bersambung ke baris kedua terbaca utuh', () => {
+    assert.equal(contoh().data.noPo, 'ABC-540-PO202601010001');
+  });
+
+  it('kolom Qty Produksi kosong: memakai Qty SO dan memberi tahu', () => {
+    assert.ok(contoh().peringatan.some((p) => /Qty Produksi kosong/.test(p)));
+  });
+
+  it('tanpa tanggal kirim: tanggal selesai produksi dipakai dan diberi peringatan', () => {
+    const { data, peringatan } = contoh();
+    assert.equal(data.tglKirim, '2026-01-16');
+    assert.ok(peringatan.some((p) => /selesai produksi/.test(p)));
+  });
+
+  it('jumlah item atau total yang tidak cocok dengan Grand Total diberi peringatan', () => {
+    const { peringatan } = baca(hal([...kepala, ...barisItem(183, 'FG001', 'S', '4.860'), ...total(400, 4, '16.110')]));
+    assert.ok(peringatan.some((p) => /1 item terbaca.*4 item/.test(p)));
+    assert.ok(peringatan.some((p) => /4\.860.*16\.110/.test(p)));
+  });
+
+  it('spec yang berbeda antar item diberi peringatan', () => {
+    const { peringatan } = baca(hal([...kepala, ...barisItem(183, 'FG001', 'S', '10'), ...barisItem(399, 'FG002', 'M', '20', ['WOVEN >> QC'])]));
+    assert.ok(peringatan.some((p) => /rute.*berbeda/i.test(p)));
+  });
+
+  it('Surat Jalan ditolak dengan pesan yang jelas', () => {
+    assert.throws(() => baca(hal([t(200, 40, 'SURAT JALAN/', 18), t(300, 40, 'ABC01/0001', 18)])), /Surat Jalan/);
   });
 });

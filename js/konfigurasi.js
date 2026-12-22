@@ -9,11 +9,15 @@
  *   supabaseAnonKey  = kunci "anon" / "publishable". Aman dipakai di browser karena akses dijaga RLS.
  * JANGAN PERNAH menaruh kunci "service_role" / "secret" di sini.
  *
- * domainEmailNik: login operator memakai NIK; di Supabase Auth akunnya dibuat dengan email
- * <nik>@<domainEmailNik>, mis. o01@pabrik.local, dan PIN sebagai kata sandi (minimal 6 digit).
+ * domainEmailNik: login memakai NIK; di Supabase Auth akunnya dibuat dengan email
+ * <nik>@<domainEmailNik>, mis. t01@pabrik.local, dan PIN sebagai kata sandi (minimal 6 digit).
+ *
+ * alamatAplikasi: alamat tetap aplikasi yang dicetak di QR, mis. https://jo.perusahaan.com/
+ * Kosong = memakai alamat halaman saat slip dicetak. QR yang sudah dicetak tidak ikut berubah.
  */
 window.KONFIGURASI = Object.freeze({
   supabaseUrl: '',
   supabaseAnonKey: '',
   domainEmailNik: 'pabrik.local',
+  alamatAplikasi: '',
 });

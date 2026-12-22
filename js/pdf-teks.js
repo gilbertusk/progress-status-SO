@@ -16,6 +16,7 @@
   const JENDELA_DICT = 64 * 1024;
   const BATAS_RENTANG_CMAP = 0xffff;
   const BATAS_KEDALAMAN_POHON = 32;
+  const MAKS_HALAMAN = 20;
   const IDENTITAS = [1, 0, 0, 1, 0, 0];
   const SPASI_TJ = -200;
 
@@ -409,10 +410,10 @@
 
   /**
    * @param {Uint8Array} bytes isi file PDF
-   * @param {{ maksHalaman?: number }} [opsi] jumlah halaman yang dibaca (bawaan 1: JO hanya satu halaman)
+   * @param {{ maksHalaman?: number }} [opsi] jumlah halaman yang dibaca (JO dengan banyak ukuran berlanjut ke halaman berikutnya)
    * @returns {Promise<Array<{ lebar: number, tinggi: number, item: Array<{teks: string, x: number, y: number, ukuran: number, blok: number}> }>>}
    */
-  async function ekstrakTeks(bytes, { maksHalaman = 1 } = {}) {
+  async function ekstrakTeks(bytes, { maksHalaman = MAKS_HALAMAN } = {}) {
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) throw new Error('File PDF kosong.');
     if (bytes.length > BATAS_UKURAN_BYTE) throw new Error('File PDF terlalu besar (maksimal 10 MB).');
     const teks = bytesKeLatin1(bytes);

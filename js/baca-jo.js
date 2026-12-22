@@ -13,11 +13,13 @@
   const ABAIKAN = 'abaikan';
   const TOLERANSI_BARIS = 2;
   const PITA_HEADER = 8;
-  const JARAK_BARIS_ITEM = 8;
+  const TINGGI_KEPALA_JO = 30;
+  const MAKS_PANJANG_DAFTAR_UKURAN = 60;
   const RASIO_LEBAR_HURUF = 0.5;
   const BATAS_MUNDUR_HARI = 60;
 
   const ATURAN_PROSES = [
+    [/^PLAT|\bFILM\b/, 'Plat'],
     [/\bFLEXO/, 'Flexo'],
     [/\bWOVEN/, 'Woven'],
     [/\bSCREEN/, 'Screen'],
@@ -26,9 +28,14 @@
     [/\bSLIT/, 'Slitting'],
     [/\bHOT\s*CUT/, 'Hot Cut'],
     [/\bLASER/, 'Laser'],
+    [/\bCENT(?:RE|ER)\s*FOLD/, 'Centre Fold'],
+    [/\bULTRA\s*SONIC/, 'Ultra Sonic'],
     [/\bQC\b/, 'QC'],
     [/\bPACK|\bGUDANG|\bKIRIM/, ABAIKAN],
   ];
+
+  /** Proses cetak yang butuh plat/film: area Plat ditambahkan di awal rute. */
+  const PROSES_BUTUH_PLAT = new Set(['Flexo', 'Screen']);
 
   const BULAN = {
     JAN: 1, FEB: 2, MAR: 3, APR: 4, MEI: 5, MAY: 5, JUN: 6, JUL: 7,
@@ -92,26 +99,24 @@
     return cocok ? cocok[1] : null;
   }
 
-  /** "FLEXO ... >> HOTCUT >> QC >> PACK" -> langkah dengan mesin pertama untuk tiap proses. */
-  function alurDariSpec(spec, mesin) {
-    const peringatan = [];
-    const langkah = [];
-    String(spec || '').split('>>').map((s) => s.trim()).filter(Boolean).forEach((segmen) => {
-      const proses = petaProses(segmen);
-      if (proses === ABAIKAN) return;
-      const m = proses && mesin.find((x) => x.proses === proses);
-      if (!m) {
-        peringatan.push(`Proses "${segmen}" tidak dikenal, dilewati. Tambahkan manual bila perlu.`);
-        return;
-      }
-      langkah.push({ proses, mesinId: m.id });
-    });
-    if (!langkah.length || langkah[langkah.length - 1].proses !== 'QC') {
-      const qc = mesin.find((x) => x.proses === 'QC');
-      if (qc) langkah.push({ proses: 'QC', mesinId: qc.id });
-      peringatan.push('Alur di PDF tidak diakhiri QC, jadi QC ditambahkan otomatis.');
-    }
-    return { langkah, peringatan };
+  /** "FLEXO ... >> HOTCUT >> QC >> PACK" -> rute proses. PDF tidak menulis Plat, jadi ditambahkan bila perlu. */
+  function alurDariSpec(spec, daftarProses) {
+    const dikenal = new Set(daftarProses.map((p) => p.nama));
+    const segmen = String(spec || '').split('>>').map((s) => s.trim()).filter(Boolean)
+      .map((asal) => ({ asal, proses: petaProses(asal) }))
+      .filter((s) => s.proses !== ABAIKAN);
+    const asing = segmen.filter((s) => !dikenal.has(s.proses));
+    const rute = segmen.filter((s) => dikenal.has(s.proses)).map((s) => s.proses);
+    const perluPlat = rute.some((p) => PROSES_BUTUH_PLAT.has(p)) && !rute.includes('Plat');
+    const perluQc = rute[rute.length - 1] !== 'QC';
+    return {
+      langkah: [...(perluPlat ? ['Plat'] : []), ...rute, ...(perluQc ? ['QC'] : [])].map((proses) => ({ proses })),
+      peringatan: [
+        ...asing.map((s) => `Proses "${s.asal}" tidak dikenal, dilewati. Tambahkan manual bila perlu.`),
+        ...(perluPlat ? ['Area Plat ditambahkan di awal rute. Hapus dan centang Plat/film bila plat lama masih dipakai.'] : []),
+        ...(perluQc ? ['Rute di PDF tidak diakhiri QC, jadi QC ditambahkan otomatis.'] : []),
+      ],
+    };
   }
 
   // ------------------------------------------------------------- tata letak
@@ -172,8 +177,9 @@
   // ------------------------------------------------------------ bagian JO
 
   function bacaKepala(runs, judul) {
-    const barisBawahJudul = runs.filter((r) => r.y > judul.y + 5 && r.y < judul.y + 20 && r.ukuran <= judul.ukuran * 0.6);
-    const teks = jadiBaris(barisBawahJudul).map((b) => b.teks).join(' ');
+    const barisBawahJudul = runs.filter((r) => r.y > judul.y + 5 && r.y < judul.y + TINGGI_KEPALA_JO && r.ukuran <= judul.ukuran * 0.6);
+    // Nomor PO yang terpotong di tanda "-" disambung tanpa spasi.
+    const teks = jadiBaris(barisBawahJudul).map((b) => b.teks).join(' ').replace(/(\S-) (?=\S)/g, '$1');
     const [customer, ...sisa] = teks.split(/\s+\/\s+/);
     const besar = runs.filter((r) => r !== judul && r.y < judul.y + 15).sort((a, b) => b.ukuran - a.ukuran)[0];
     return {
@@ -202,28 +208,121 @@
     return rapikan([dalamTag, ...jadiBaris(isi).map((b) => b.teks)].join(' '));
   }
 
-  function bacaItem(runs, kepalaItem, batasBawah) {
-    const kolom = headerTabel(runs, kepalaItem, [
-      ['kode', /^Item Code$/i], ['nama', /^Nama Barang/i], ['remark', /^Remark$/i], ['lokasi', /^Lokasi/i],
-      ['qtySo', /^Qty\.?\s*SO$/i], ['qtyProduksi', /^Qty\.?\s*Produksi$/i], ['qtyBom', /^Qty\.?\s*BOM$/i], ['kodeFile', /^Kode File$/i],
-    ]);
-    const isi = runs.filter((r) => r.y > kepalaItem.y + PITA_HEADER + 2 && r.y < batasBawah);
-    const perKolom = (nama) => isi.filter((r) => kolomUntuk(r, kolom) === nama);
-    const qtyProduksi = perKolom('qtyProduksi').sort((a, b) => a.y - b.y)[0];
-    const yBaris = qtyProduksi ? qtyProduksi.y : (isi[0] || kepalaItem).y;
+  const KOLOM_ITEM = [
+    ['kode', /^Item Code$/i], ['nama', /^Nama Barang/i], ['remark', /^Remark$/i], ['lokasi', /^Lokasi/i],
+    ['qtySo', /^Qty\.?\s*SO$/i], ['qtyProduksi', /^Qty\.?\s*Produksi$/i], ['qtyBom', /^Qty\.?\s*BOM$/i], ['kodeFile', /^Kode File$/i],
+  ];
+  const POLA_UKURAN = /^\d+(?:[.,]\d+)?\s*[Xx]\s*\d+(?:[.,]\d+)?(?:\s*MM)?$/i;
+
+  /** Satu baris item (satu ukuran). Nama barang ditulis simetris terhadap kode item; spec ada di bawahnya. */
+  function bacaItem(runs, kolom, yAtas, yBawah) {
+    const isi = runs.filter((r) => r.y > yAtas && r.y < yBawah);
+    const perKolom = (nama) => isi.filter((r) => kolomUntuk(r, kolom) === nama).sort((a, b) => a.y - b.y);
+    const pertama = (nama) => (perKolom(nama)[0] || { teks: '' }).teks;
     const barisNama = jadiBaris(perKolom('nama'));
-    const nama = barisNama.filter((b) => Math.abs(b.y - yBaris) <= JARAK_BARIS_ITEM);
-    const lain = barisNama.filter((b) => Math.abs(b.y - yBaris) > JARAK_BARIS_ITEM);
-    const polaUkuran = /^\d+(?:[.,]\d+)?\s*[Xx]\s*\d+(?:[.,]\d+)?(?:\s*MM)?$/i;
-    const pertama = (namaKolom) => (perKolom(namaKolom).sort((a, b) => a.y - b.y)[0] || { teks: '' }).teks;
+    const yKode = (perKolom('kode')[0] || barisNama[0] || { y: 0 }).y;
+    const batasNama = barisNama.length ? 2 * yKode - barisNama[0].y + 2 * TOLERANSI_BARIS : 0;
+    const lain = barisNama.filter((b) => b.y > batasNama);
     return {
-      kodeItem: pertama('kode'),
-      item: nama.map((b) => b.teks).join(' '),
-      spec: lain.filter((b) => !polaUkuran.test(b.teks)).map((b) => b.teks).join(' '),
-      ukuran: (lain.find((b) => polaUkuran.test(b.teks)) || { teks: '' }).teks,
+      kode: pertama('kode'),
+      nama: barisNama.filter((b) => b.y <= batasNama).map((b) => b.teks).join(' '),
+      spec: lain.filter((b) => !POLA_UKURAN.test(b.teks)).map((b) => b.teks).join(' '),
+      ukuran: (lain.find((b) => POLA_UKURAN.test(b.teks)) || { teks: '' }).teks,
       qtySo: angka(pertama('qtySo')),
-      qty: qtyProduksi ? angka(qtyProduksi.teks) : null,
+      qtyProduksi: angka(pertama('qtyProduksi')),
     };
+  }
+
+  const urutY = (runs, pola) => runs.filter((r) => pola.test(r.teks)).sort((a, b) => a.y - b.y);
+
+  /** Tiap item diikuti tabel materialnya sendiri: item, "Kode Barang", material, "Grand Total", item berikutnya. */
+  function bacaSemuaItem(runs) {
+    const kepalaItem = cari(runs, /^Item Code$/i);
+    if (!kepalaItem) return { daftarItem: [], material: [] };
+    const kolom = headerTabel(runs, kepalaItem, KOLOM_ITEM);
+    const yMulai = kepalaItem.y + PITA_HEADER + 2;
+    const kepalaMaterial = urutY(runs, /^Kode Barang$/i).filter((r) => r.y > yMulai);
+    const total = urutY(runs, /^Grand Total$/i);
+    if (!kepalaMaterial.length) return { daftarItem: [bacaItem(runs, kolom, yMulai, Infinity)], material: [] };
+    let yAtas = yMulai;
+    const bagian = kepalaMaterial.map((k, i) => {
+      const batas = kepalaMaterial[i + 1] ? kepalaMaterial[i + 1].y : Infinity;
+      const akhir = total.find((r) => r.y > k.y && r.y < batas);
+      const hasil = {
+        item: bacaItem(runs, kolom, yAtas, k.y - 15),
+        material: bacaMaterial(runs, k, akhir ? akhir.y - 3 : batas),
+      };
+      yAtas = (akhir || k).y + 3;
+      return hasil;
+    });
+    return { daftarItem: bagian.map((b) => b.item), material: gabungMaterial(bagian.flatMap((b) => b.material)) };
+  }
+
+  /** Material yang sama dari beberapa ukuran dijumlahkan. */
+  function gabungMaterial(daftar) {
+    const per = new Map();
+    daftar.forEach((m) => {
+      const kunci = `${m.kode}|${m.satuan}`;
+      const ada = per.get(kunci);
+      const jumlah = ada && ada.jumlah !== null && m.jumlah !== null ? Math.round((ada.jumlah + m.jumlah) * 1e4) / 1e4 : m.jumlah;
+      per.set(kunci, ada ? { ...ada, jumlah: jumlah === null ? ada.jumlah : jumlah } : m);
+    });
+    return [...per.values()];
+  }
+
+  /** "LABEL A S", "LABEL A M" -> "LABEL A (S, M)". */
+  function namaGabungan(daftarItem) {
+    const nama = daftarItem.map((i) => i.nama);
+    if (nama.length < 2) return nama[0] || '';
+    const kata = nama.map((n) => n.split(' '));
+    let sama = 0;
+    while (kata.every((k) => sama < k.length - 1 && k[sama] === kata[0][sama])) sama += 1;
+    const beda = kata.map((k) => k.slice(sama).join(' ')).join(', ');
+    if (!sama) return `${nama[0]} (+${nama.length - 1} item lain)`;
+    return `${kata[0].slice(0, sama).join(' ')} (${beda.length <= MAKS_PANJANG_DAFTAR_UKURAN ? beda : `${nama.length} item`})`;
+  }
+
+  /** Baris "Grand Total (n item(s))" di akhir JO: dipakai memeriksa bahwa semua item terbaca. */
+  function bacaGrandTotal(runs) {
+    const total = cari(runs, /^Grand Total \(\d+\s*item/i);
+    if (!total) return { jumlahItem: null, qtyPo: null };
+    const kepala = runs.find((r) => /^Qty\.?\s*PO$/i.test(r.teks) && Math.abs(r.y - total.y) < 25);
+    const nilai = kepala
+      ? runs.filter((r) => r.y > kepala.y + 5 && r.y < kepala.y + 40 && Math.abs(r.x - kepala.x) < 25 && angka(r.teks) !== null)[0]
+      : null;
+    return { jumlahItem: Number(/\((\d+)/.exec(total.teks)[1]), qtyPo: nilai ? angka(nilai.teks) : null };
+  }
+
+  const jumlahkan = (daftar) => (daftar.length && daftar.every((n) => n !== null) ? daftar.reduce((a, b) => a + b, 0) : null);
+  const unik = (daftar) => [...new Set(daftar.filter(Boolean))];
+
+  /** Satu JO = satu QR = satu rute, walau berisi beberapa ukuran; qty JO adalah jumlah semua ukuran. */
+  function ringkasItem(daftarItem) {
+    const rincian = daftarItem.map((i) => ({ kode: i.kode, nama: i.nama, ukuran: i.ukuran, qty: i.qtyProduksi === null ? i.qtySo : i.qtyProduksi }));
+    return {
+      kodeItem: unik(daftarItem.map((i) => i.kode)).join(', '),
+      item: namaGabungan(daftarItem),
+      spec: (daftarItem[0] || { spec: '' }).spec,
+      ukuran: unik(daftarItem.map((i) => i.ukuran)).join(', '),
+      qtySo: jumlahkan(daftarItem.map((i) => i.qtySo)),
+      qty: jumlahkan(rincian.map((r) => r.qty)),
+      rincian,
+    };
+  }
+
+  const ribuan = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, '.');
+
+  function periksaItem(daftarItem, item, total) {
+    const pesan = [];
+    if (total.jumlahItem !== null && total.jumlahItem !== daftarItem.length) {
+      pesan.push(`${daftarItem.length} item terbaca, tetapi Grand Total menulis ${total.jumlahItem} item. Periksa rincian dan qty.`);
+    }
+    if (total.qtyPo !== null && item.qtySo !== null && total.qtyPo !== item.qtySo) {
+      pesan.push(`Jumlah Qty SO terbaca ${ribuan(item.qtySo)}, tidak cocok dengan Grand Total ${ribuan(total.qtyPo)}. Periksa qty.`);
+    }
+    if (daftarItem.some((i) => i.qtyProduksi === null && i.qtySo !== null)) pesan.push('Kolom Qty Produksi kosong, jadi dipakai Qty SO.');
+    if (unik(daftarItem.map((i) => i.spec)).length > 1) pesan.push('Rute antar item berbeda. Yang dipakai rute item pertama; periksa sebelum menyimpan.');
+    return pesan;
   }
 
   function bacaMaterial(runs, kepala, batasBawah) {
@@ -249,35 +348,39 @@
 
   /**
    * @param {Array<{item: Array}>} halaman hasil PdfTeks.ekstrakTeks
-   * @param {Array<{id: string, proses: string}>} mesin daftar mesin
+   * @param {Array<{nama: string}>} daftarProses proses yang dikenal
    * @returns {{ data: object, peringatan: string[] }}
    */
-  function bacaJo(halaman, mesin) {
-    const runs = susunRun((halaman && halaman[0]) || { item: [] });
+  function bacaJo(halaman, daftarProses) {
+    // Halaman disambung ke bawah; kolom tabel di halaman berikutnya sejajar dengan halaman pertama.
+    let geser = 0;
+    const runs = (halaman || []).flatMap((hal) => {
+      const hasil = susunRun(hal).map((r) => ({ ...r, y: r.y + geser }));
+      geser += hal.tinggi;
+      return hasil;
+    });
     const judul = cari(runs, /^JOB ORDER$/i);
+    if (!judul && cari(runs, /^SURAT JALAN/i)) throw new Error('Ini Surat Jalan, bukan Job Order. Unggah PDF JO.');
     if (!judul) throw new Error('PDF ini bukan Job Order (judul "JOB ORDER" tidak ditemukan).');
 
     const kepala = bacaKepala(runs, judul);
     const tanggal = bacaTanggal(runs);
     const catatan = bacaCatatan(runs);
-    const kepalaItem = cari(runs, /^Item Code$/i);
-    const kepalaMaterial = cari(runs, /^Kode Barang$/i);
-    const grandTotal = kepalaMaterial ? runs.filter((r) => r.y > kepalaMaterial.y && /^Grand Total$/i.test(r.teks)).sort((a, b) => a.y - b.y)[0] : null;
-    const item = kepalaItem
-      ? bacaItem(runs, kepalaItem, kepalaMaterial ? kepalaMaterial.y - 15 : Infinity)
-      : { kodeItem: '', item: '', spec: '', ukuran: '', qtySo: null, qty: null };
-    const material = kepalaMaterial ? bacaMaterial(runs, kepalaMaterial, grandTotal ? grandTotal.y - 3 : Infinity) : [];
-    const alur = alurDariSpec(item.spec, mesin);
+    const { daftarItem, material } = bacaSemuaItem(runs);
+    const item = ringkasItem(daftarItem);
+    const alur = alurDariSpec(item.spec, daftarProses);
     const noJo = (cari(runs, /^JO\d{8,}$/) || { teks: '' }).teks;
-    const tglKirim = tanggalKirimDariCatatan(catatan, tanggal.tglJo || tanggal.tglSelesaiProduksi);
+    const tglDiCatatan = tanggalKirimDariCatatan(catatan, tanggal.tglJo || tanggal.tglSelesaiProduksi);
+    const tglKirim = tglDiCatatan || tanggal.tglSelesaiProduksi;
     const pentingSales = /\b(URGENT|PENTING|SEGERA)\b/i.test(catatan);
 
     const peringatan = [...alur.peringatan];
-    const jumlahItem = Number((/\((\d+)\s*item/i.exec(runs.map((r) => r.teks).join(' ')) || [])[1] || 1);
-    if (jumlahItem > 1) peringatan.push(`PDF berisi ${jumlahItem} item; hanya item pertama yang dibaca.`);
-    if (!tglKirim) peringatan.push('Tanggal kirim tidak ditemukan di keterangan. Isi manual.');
+    peringatan.push(...periksaItem(daftarItem, item, bacaGrandTotal(runs)));
+    if (!tglKirim) peringatan.push('Tanggal kirim tidak ditemukan. Isi manual.');
+    else if (!tglDiCatatan) peringatan.push('Tanggal kirim tidak ada di keterangan, jadi dipakai Tanggal selesai produksi. Ubah bila berbeda.');
+    if (/^KANTOR$/i.test(kepala.customer)) peringatan.push('Customer tertulis "KANTOR". Periksa apakah ini customer yang sebenarnya.');
     if (pentingSales) peringatan.push('Ditandai penting karena keterangan memuat kata URGENT/PENTING. Periksa lagi.');
-    [['noJo', 'No. JO'], ['customer', 'Customer'], ['item', 'Nama barang'], ['qty', 'Qty produksi']]
+    [['noJo', 'No. JO'], ['customer', 'Customer'], ['item', 'Nama barang'], ['qty', 'Qty']]
       .filter(([k]) => !({ noJo, ...kepala, ...item })[k])
       .forEach(([, label]) => peringatan.push(`${label} tidak terbaca dari PDF. Isi manual.`));
 

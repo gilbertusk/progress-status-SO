@@ -7,11 +7,7 @@
   const D = root.Domain;
   const Layar = (root.Layar = root.Layar || {});
 
-  const ALUR_AWAL = [
-    { proses: 'Flexo', mesinId: 'flexo-1' },
-    { proses: 'Hot Cut', mesinId: 'hotcut-1' },
-    { proses: 'QC', mesinId: 'qc-1' },
-  ];
+  const ALUR_AWAL = ['Plat', 'Flexo', 'Hot Cut', 'QC'].map((proses) => ({ proses }));
   const BIDANG_TEKS = [
     ['noJo', 'No. JO', {}],
     ['noSo', 'No. SO', { placeholder: 'mis. SO-1301' }],
@@ -30,43 +26,10 @@
     return { el: h('div', { class: `bidang ${kelas}` }, judul, kontrol, pesan), kontrol, pesan };
   }
 
-  function bukaSlip(jo, state) {
-    const p = D.hitungPrioritas(jo, D.tanggalKey(new Date()));
-    UI.bukaDialog({
-      judul: `${jo.noJo} tersimpan`,
-      isi: [
-        h('p', { class: 'catatan' }, 'Tempel slip ini di kertas JO. Kotak QR diganti kode QR asli (isi: No. JO) di versi produksi.'),
-        h(
-          'div',
-          { class: 'slip' },
-          h(
-            'div',
-            { class: 'slip-kepala' },
-            h('div', { class: 'slip-qr' }, h('span', null, 'QR', h('br'), jo.noJo)),
-            h(
-              'div',
-              null,
-              h('div', { class: 'slip-no' }, `${jo.noJo} `, UI.badgePrioritas(p)),
-              h('div', null, `${jo.noSo} · ${jo.customer}${jo.dokumen && jo.dokumen.noPo ? ` · PO ${jo.dokumen.noPo}` : ''}`),
-              h('div', null, `${jo.item} · ${UI.formatAngka(jo.qty)} pcs`),
-              h('div', null, `Kirim ${UI.formatTanggal(jo.tglKirim)}`),
-            ),
-          ),
-          h('ol', { class: 'alur' }, jo.langkah.map((l) => h('li', null, `${l.proses} · ${D.namaMesin(state, l.mesinId)}`))),
-        ),
-      ],
-      aksi: [
-        { label: 'Tutup', kelas: 'tombol-sekunder', onKlik: (tutup) => tutup() },
-        { label: 'Cetak', onKlik: () => root.print() },
-      ],
-    });
-  }
-
   function mount(wadah, app) {
     let langkah = ALUR_AWAL;
     let dokumen = null;
-    const daftarProses = () => [...new Set(app.state().mesin.map((m) => m.proses))];
-    const mesinUntuk = (proses) => app.state().mesin.filter((m) => m.proses === proses);
+    const daftarProses = () => app.state().proses.map((p) => p.nama).filter((nama) => nama !== D.PROSES_GUDANG);
 
     const f = Object.fromEntries(
       BIDANG_TEKS.map(([id, label, attr]) => [
@@ -81,7 +44,7 @@
     });
 
     const daftarLangkah = h('ol', { class: 'langkah-daftar', tabindex: '-1' });
-    f.langkah = bidang('langkah', 'Alur proses & mesin (urut, diakhiri QC)', daftarLangkah, 'bidang-penuh');
+    f.langkah = bidang('langkah', 'Rute proses (urut, diakhiri QC; Gudang ditambahkan otomatis)', daftarLangkah, 'bidang-penuh');
 
     const kesiapan = h(
       'div',
@@ -97,7 +60,7 @@
       h('label', { class: 'cek' }, h('input', { type: 'radio', name: 'penting', value: 'tidak', checked: true }), 'Tidak'),
     );
     const pratinjau = h('div', { class: 'pratinjau', 'aria-live': 'polite' });
-    const impor = Layar.buatImporPdf({ mesin: () => app.state().mesin, onTerbaca: isiDariPdf });
+    const impor = Layar.buatImporPdf({ proses: () => app.state().proses, onTerbaca: isiDariPdf });
 
     const form = h(
       'form',
@@ -158,6 +121,7 @@
         spec: data.spec,
         catatan: data.catatan,
         tglJo: data.tglJo,
+        rincian: data.rincian,
         material: data.material,
       };
       langkah = data.langkah.length ? data.langkah : ALUR_AWAL;
@@ -168,6 +132,12 @@
       if (kosong) kosong.focus();
     }
 
+    /** Langkah lengkap dengan area, supaya kesiapan dihitung seperti JO yang sudah tersimpan. */
+    function langkahUji(daftar) {
+      const { proses } = app.state();
+      return daftar.map((l) => D.langkahBaru(l.proses, (proses.find((p) => p.nama === l.proses) || {}).tahap));
+    }
+
     function perbaruiPratinjau() {
       const data = kumpulkan();
       const hariIni = app.hariIni();
@@ -176,7 +146,7 @@
         pratinjau.replaceChildren(h('strong', null, 'Prioritas otomatis'), h('p', null, 'Isi tanggal kirim untuk melihat prioritas.'));
         return;
       }
-      const joUji = { ...data, pentingTL: null, terkirimAt: null };
+      const joUji = { ...data, pentingPpic: null, terkirimAt: null, langkah: langkahUji(data.langkah) };
       const p = D.hitungPrioritas(joUji, hariIni);
       const kurang = D.kurangKesiapan(joUji);
       pratinjau.className = `pratinjau pratinjau-${p.toLowerCase()}`;
@@ -193,10 +163,10 @@
           'p',
           null,
           kurang.length
-            ? `Kesiapan kurang: ${kurang.join(', ')}. JO masuk Daftar Kejar (kolom Belum siap).`
-            : 'Kesiapan lengkap. JO langsung masuk antrean mesin pertama.',
+            ? `Kesiapan kurang: ${kurang.join(', ')}. JO masuk kolom Belum siap dan belum bisa di-scan TERIMA.`
+            : `Siap diterima di area pertama${data.kesiapan.plat ? '' : ' (plat dibuat di area Plat)'}.`,
         ),
-        h('p', { class: 'catatan' }, 'Keputusan akhir "penting" ada di TL PPIC (layar Antrean).'),
+        h('p', { class: 'catatan' }, 'Keputusan akhir "penting" ada di PPIC (buka JO di papan).'),
       );
     }
 
@@ -216,21 +186,9 @@
           {
             class: 'input',
             'aria-label': `Proses ke-${nomor}`,
-            onchange: (e) => {
-              const pertama = mesinUntuk(e.target.value)[0];
-              ubahLangkah(langkah.map((x, j) => (j === i ? { proses: e.target.value, mesinId: pertama ? pertama.id : '' } : x)));
-            },
+            onchange: (e) => ubahLangkah(langkah.map((x, j) => (j === i ? { proses: e.target.value } : x))),
           },
           daftarProses().map((p) => h('option', { value: p, selected: p === l.proses }, p)),
-        ),
-        h(
-          'select',
-          {
-            class: 'input',
-            'aria-label': `Mesin untuk proses ke-${nomor}`,
-            onchange: (e) => ubahLangkah(langkah.map((x, j) => (j === i ? { ...x, mesinId: e.target.value } : x))),
-          },
-          mesinUntuk(l.proses).map((m) => h('option', { value: m.id, selected: m.id === l.mesinId }, m.nama)),
         ),
         h(
           'button',
@@ -247,7 +205,7 @@
     }
 
     function tambahLangkah() {
-      const baru = { proses: 'Slitting', mesinId: 'slitting-1' };
+      const baru = { proses: 'Slitting' };
       const akhirQc = langkah.length && langkah[langkah.length - 1].proses === 'QC';
       ubahLangkah(akhirQc ? [...langkah.slice(0, -1), baru, langkah[langkah.length - 1]] : [...langkah, baru]);
     }
@@ -301,10 +259,9 @@
       const tersimpan = await app.aksi('buatJo', data);
       tombolSimpan.disabled = false;
       if (!tersimpan) return;
-      const state = app.state();
       const noBaru = String(data.noJo).trim().toUpperCase();
-      const jo = state.jo.find((j) => j.noJo === noBaru);
-      if (jo) bukaSlip(jo, state);
+      const jo = app.state().jo.find((j) => j.noJo === noBaru);
+      if (jo) Layar.bukaSlip(jo, `${jo.noJo} tersimpan`);
       kosongkan();
     });
 

@@ -1,158 +1,121 @@
-# Rancangan Database Supabase — Papan Produksi JO
+# Rancangan Database Supabase — Tracking JO dengan QR
 
-Rancangan ini memindahkan data prototipe dari localStorage browser ke database PostgreSQL di Supabase. Dengan begitu HP operator, layar Admin PPIC, dan TV papan memakai data yang sama dan berubah serentak (realtime).
-
-File SQL ada di folder [`supabase/`](../supabase) dan sudah lulus uji di PostgreSQL 18:
+HP TL, layar Admin PPIC, dan TV papan memakai data yang sama dan berubah serentak (realtime).
+SQL ada di folder [`supabase/`](../supabase) dan lulus uji di PostgreSQL 18, kecuali `0400_storage.sql` yang butuh Supabase sungguhan.
 
 | File | Isi |
 |---|---|
-| [`migrations/…0100_skema.sql`](../supabase/migrations/20261218000100_skema.sql) | Tabel, relasi, batasan data |
-| [`migrations/…0200_logika.sql`](../supabase/migrations/20261218000200_logika.sql) | Aturan pabrik di server: prioritas, antrean, scan, input JO |
-| [`migrations/…0300_akses.sql`](../supabase/migrations/20261218000300_akses.sql) | Hak akses per peran (RLS) dan realtime |
-| [`migrations/…0400_storage.sql`](../supabase/migrations/20261218000400_storage.sql) | Tempat simpan file PDF JO asli |
-| [`seed.sql`](../supabase/seed.sql) | Master proses, mesin, alasan berhenti |
-| [`tests/`](../supabase/tests) | Uji otomatis (hak akses, input JO, scan, antrean) |
+| [`…0100_skema.sql`](../supabase/migrations/20261218000100_skema.sql) | Tabel, relasi, batasan data, kode QR acak |
+| [`…0200_logika.sql`](../supabase/migrations/20261218000200_logika.sql) | Aturan pabrik di server: input JO, kesiapan, scan |
+| [`…0300_akses.sql`](../supabase/migrations/20261218000300_akses.sql) | Hak akses per peran (RLS) dan realtime |
+| [`…0400_storage.sql`](../supabase/migrations/20261218000400_storage.sql) | Tempat simpan file PDF JO asli |
+| [`seed.sql`](../supabase/seed.sql) | Master proses dan mesin (angka kapasitas = contoh) |
+| [`tests/`](../supabase/tests) | Uji otomatis |
 
 ## 1. Diagram tabel
 
 ```mermaid
 erDiagram
-    profil ||--o{ jo : "dibuat_oleh"
-    profil ||--o{ riwayat_scan : "operator"
-    proses ||--o{ mesin : "punya"
-    jo ||--|{ langkah : "alur proses"
+    jo ||--|{ langkah : "rute"
+    jo ||--o{ scan_event : "jejak scan"
+    jo ||--o{ jo_item : "rincian ukuran dari PDF"
     jo ||--o{ jo_material : "BOM dari PDF"
-    jo ||--o{ riwayat_scan : "jejak scan"
-    mesin ||--o{ langkah : "dikerjakan di"
-    mesin ||--o{ antrean_tersimpan : "urutan per hari"
-    mesin ||--o{ log_urutan : "alasan ubah urutan"
+    proses ||--o{ mesin : "punya"
+    proses ||--o{ langkah : "area dari proses"
+    profil ||--o{ scan_event : "pelaku"
 
-    profil {
-        uuid id PK "akun Supabase Auth"
-        text nik UK
-        text nama
-        enum peran "admin_ppic, tl_ppic, operator, gudang, sales"
-        bool aktif
-    }
     jo {
-        text no_jo PK "JO260101000000001"
-        text no_so "ABC01/0001"
+        text no_jo PK
+        text kode_qr UK "6 karakter acak"
+        text no_so
         text customer
-        text item
-        int qty "Qty Produksi"
+        int qty
         date tgl_kirim
         bool penting_sales
-        bool penting_tl "null = ikut Sales"
+        bool penting_ppic "null = ikut Sales"
         bool siap_material
         bool siap_plat
         bool siap_sampel
-        text no_po "dari PDF"
-        text spec "dari PDF"
-        text file_pdf "path Storage"
         timestamptz terkirim_at
     }
     langkah {
         text no_jo PK
-        int urut PK "1..n, terakhir QC"
-        text proses
-        text mesin_id FK
-        enum status "menunggu, jalan, berhenti, selesai"
-        uuid operator_id
-        bigint akumulasi_ms "durasi jalan"
-        text alasan_berhenti
+        int urut PK "terakhir Gudang"
+        text proses FK
+        enum status "menunggu, dikerjakan, selesai"
+        text_arr mesin_ids "boleh beberapa mesin"
+        uuid diterima_oleh
+        timestamptz diterima_at
+        uuid diserahkan_oleh
+        timestamptz selesai_at
         int qty_baik
         int qty_reject
     }
-    riwayat_scan {
+    scan_event {
         bigint id PK
-        timestamptz at
-        text no_jo FK
-        enum aksi "mulai, berhenti, lanjut, selesai, kirim"
-        text mesin_id "null = gudang"
-        uuid operator_id
+        timestamptz at "jam server"
+        text no_jo "null = kode tidak dikenal"
+        text kode
+        enum area
+        enum aksi "cek, terima, mesin, serah"
+        uuid oleh
+        bool ditolak
+        text alasan
     }
-    antrean_tersimpan {
-        text mesin_id PK
-        date tanggal PK
-        text_arr urutan
-        text_arr p1
-        bool diubah_manual
-        uuid ditetapkan_oleh
+    profil {
+        uuid id PK "akun Supabase Auth"
+        text nik UK
+        text nama
+        enum peran
+        enum_arr area "area TL"
+        bool aktif
+    }
+    proses {
+        text nama PK
+        enum tahap "plat, cetak, finishing, qc, gudang"
     }
     mesin {
-        text id PK "flexo-1"
+        text id PK
         text proses FK
-        int kapasitas_per_jam
+        bool aktif
     }
 ```
 
-Tabel lain: `pengaturan` (satu baris: batas mendesak 7 hari, 16 jam kerja, zona waktu Asia/Jakarta), `alasan_berhenti`, `jo_material`, `log_urutan`.
+`pengaturan` (satu baris): toleransi qty 5%, scan ganda 60 detik, zona waktu Asia/Jakarta.
 
 ## 2. Keputusan rancangan
 
-**Semua perubahan lewat fungsi di server, bukan tulis langsung ke tabel.** Aplikasi hanya boleh *membaca* tabel. Untuk mengubah data, aplikasi memanggil fungsi (RPC) yang memeriksa peran dan aturan pabrik lebih dulu. Jadi aturan seperti "belum scan SELESAI, barang tidak boleh pindah" tidak bisa diakali dari HP, walaupun seseorang mengutak-atik aplikasinya.
+**Semua perubahan lewat fungsi server.** Aplikasi hanya boleh membaca tabel, jadi aturan tidak bisa diakali dari HP.
 
-| Fungsi | Siapa | Padanan di prototipe |
-|---|---|---|
-| `buat_jo(data)` | Admin PPIC, TL PPIC | `tambahJo` + data PDF |
-| `atur_kesiapan(no_jo, material/plat/sampel, ya/tidak)` | Admin PPIC, TL PPIC | `aturKesiapan` (Daftar Kejar) |
-| `atur_penting_tl(no_jo, ya/tidak/null)` | TL PPIC | `aturPentingTL` |
-| `scan_aksi(no_jo, stasiun, aksi, alasan, qty_baik, qty_reject)` | Operator (mesin), Gudang (`'gudang'`) | `cekScan` + `terapkanAksi` |
-| `ubah_urutan(mesin, urutan, alasan)` | TL PPIC | `ubahUrutan` |
-| `tetapkan_jadwal(mesin)` | TL PPIC | `tetapkanJadwal` |
-| `antrean_mesin(mesin)` / view `v_antrean` | semua (baca) | `susunAntrean` |
+| Fungsi | Siapa |
+|---|---|
+| `scan_jo(kode, area, aksi, mesin, qty_baik, qty_reject)` | TL di areanya, Master |
+| `buat_jo(data)`, `atur_kesiapan(no_jo, kunci, nilai)` | Admin PPIC, Master |
+| `atur_penting(no_jo, nilai)` | PPIC, Master |
 
-**Aturan yang dijaga database sendiri** (tidak bergantung pada aplikasi):
-- Mesin harus cocok dengan prosesnya (relasi `mesin_id + proses`).
-- Satu mesin hanya bisa memegang satu JO yang JALAN/BERHENTI, termasuk bila dua operator menekan MULAI bersamaan.
-- Status SELESAI wajib punya waktu dan qty, dengan hasil baik lebih dari 0. Status BERHENTI wajib punya alasan.
-- No. JO selalu huruf besar dan unik.
-- Riwayat scan dan log ubah urutan tidak bisa diubah atau dihapus dari aplikasi.
-- Master data (proses, mesin, alasan berhenti) hanya bisa ditambah atau diubah, tidak dihapus. Mesin yang sudah tidak dipakai cukup dinonaktifkan. JO yang sedang di mesin itu tetap bisa diselesaikan, tetapi mesin tidak menerima MULAI baru.
-- Nama zona waktu di `pengaturan` diperiksa, supaya salah ketik tidak membuat semua fungsi gagal.
+**Penolakan scan dikembalikan sebagai jawaban, bukan galat.** `scan_jo` menjawab `{ok, pesan, duplikat}`. Kalau penolakan dilempar sebagai galat, database membatalkan seluruh transaksi, termasuk catatan penolakannya.
 
-**Hak akses per peran (RLS).**
-- Semua akun aktif boleh melihat semua data, karena papan bersifat terbuka di pabrik. Sales bisa mengecek status SO/JO tapi tidak bisa mengubah apa pun.
-- Pengunjung tanpa login tidak bisa melihat apa pun.
-- Akun yang dinonaktifkan (`profil.aktif = false`) langsung kehilangan akses. Karyawan yang keluar sebaiknya dinonaktifkan, bukan dihapus, supaya riwayat scannya tetap utuh. Blokir juga akunnya di Supabase Auth.
-- NIK tidak bisa dibaca sesama pengguna, karena NIK dipakai untuk login. Yang terlihat hanya nama dan peran.
-- Hak bawaan Supabase dipersempit: pengguna tidak bisa menulis, menghapus, atau mengosongkan (TRUNCATE) tabel langsung. Tabel dan fungsi yang ditambahkan kelak juga tertutup secara bawaan.
+**Dua HP men-scan JO yang sama bersamaan** diproses bergantian (baris JO dikunci). Hanya satu yang tercatat, sisanya dianggap scan ganda.
 
-**Realtime.** Tabel `jo`, `langkah`, `riwayat_scan`, dan `antrean_tersimpan` diumumkan lewat Supabase Realtime. Papan cukup berlangganan perubahan, tanpa perlu muat ulang. Realtime hanya mengirim isi baris yang *baru*, dan itu cukup untuk papan.
+**Log scan** dijaga trigger: tidak bisa diubah, dihapus, atau dikosongkan, termasuk dari SQL Editor. JO yang sudah pernah di-scan karena itu juga tidak bisa dihapus.
 
-**Tanggal "hari ini"** dihitung di zona waktu Asia/Jakarta. Urutan manual hanya berlaku pada hari dibuat, sama seperti di prototipe.
+**Kode QR bukan pengaman.** Orang yang memindai QR tetap harus login dan punya hak di area itu.
 
-**Login operator.** Disarankan memakai Supabase Auth dengan email buatan dari NIK (mis. `o01@pabrik.local`) dan PIN sebagai kata sandi. Supabase mensyaratkan kata sandi minimal 6 karakter, jadi PIN 6 digit. Akun dan peran dibuat oleh admin lewat dashboard Supabase, bukan dari aplikasi. Ini masih asumsi (lihat bagian 4).
+**Hak baca.** Semua akun aktif boleh melihat semua JO. Tanpa login tidak ada yang terbaca. NIK tidak terlihat oleh sesama pengguna.
+
+**TL pengganti:** tambahkan areanya di `profil.area` milik orang yang menggantikan.
 
 ## 3. Yang tetap dihitung di aplikasi
 
-Hitungan untuk tampilan saja tetap memakai [`js/domain.js`](../js/domain.js), yaitu kolom papan, angka KPI, dan estimasi selesai/berisiko telat. Datanya dibaca dari database, dan tidak ada yang perlu dijaga ketat di sini. Aturan yang menentukan boleh/tidaknya sesuatu tetap diputuskan server.
+Kolom papan, KPI, dan prioritas P1–P4 dihitung [`js/domain.js`](../js/domain.js) karena hanya untuk tampilan. `js/domain.js` juga memuat aturan scan yang sama untuk mode demo dan untuk menampilkan tombol yang tepat. Kalau aturan berubah, ubah di kedua tempat.
 
-Pembacaan PDF JO juga tetap di browser. File PDF aslinya bisa diunggah ke bucket privat `jo-pdf` dengan path `<tahun>/<No. JO>.pdf`.
+## 4. Belum ada
 
-## 4. Masih asumsi
+BERHENTI/LANJUT, KOREKSI, pembatalan JO, serah sebagian, Lapor masalah, mode offline.
 
-| Topik | Di rancangan |
-|---|---|
-| Login operator | NIK + PIN 6 digit lewat Supabase Auth |
-| TL PPIC boleh scan | Ya, sebagai cadangan bila operator berhalangan |
-| Siapa yang membuat akun | Admin lewat dashboard Supabase |
-| Batas mendesak, jam kerja | Disimpan di tabel `pengaturan`, bisa diubah TL PPIC tanpa ubah kode |
-| Hapus/ubah JO yang salah input | Belum ada fungsinya. Perlu diputuskan siapa yang boleh dan kapan |
-| Mode offline HP operator | Belum. Scan butuh koneksi internet |
-| Qty hasil vs qty order | Hasil baik tidak dibatasi qty JO, karena qty produksi sudah termasuk lebihan setting |
-| Siapa mengubah "penting" | Belum dicatat siapa dan kapan TL mengubahnya. Bisa ditambah bila perlu audit |
+## 5. Menjalankan uji database
 
-## 5. Cara memakai di Supabase
-
-1. Buat proyek di supabase.com dan pilih region **Southeast Asia (Singapore)**.
-2. Jalankan file migrasi berurutan (0100 → 0400), lalu `seed.sql`. Bisa lewat **SQL Editor** di dashboard, atau `supabase db push` bila memakai Supabase CLI.
-3. Buat akun pengguna di **Authentication → Users**, lalu tambahkan barisnya ke tabel `profil` (NIK, nama, peran).
-4. Aplikasi sudah siap tersambung: lihat [panduan-supabase-vercel.md](panduan-supabase-vercel.md).
-
-## 6. Menjalankan uji database secara lokal
-
-Butuh PostgreSQL 15 ke atas di komputer. Uji memakai tiruan kecil lingkungan Supabase (`tests/00_tiruan_supabase.sql`). **Jalankan hanya di database kosong khusus uji**, jangan di Supabase sungguhan.
+Butuh PostgreSQL 15 ke atas. **Jalankan hanya di database kosong khusus uji.**
 
 ```powershell
 createdb uji_jo

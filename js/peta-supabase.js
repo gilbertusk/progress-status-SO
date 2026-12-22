@@ -9,7 +9,6 @@
 })(typeof self !== 'undefined' ? self : this, function () {
   'use strict';
 
-  const STASIUN_GUDANG = 'gudang';
   const TANPA_NAMA = '(tidak dikenal)';
   const POLA_NIK = /^[A-Za-z0-9._-]{1,40}$/;
 
@@ -31,23 +30,21 @@
         id: m.id,
         nama: m.nama,
         proses: m.proses,
-        tahap: (proses.get(m.proses) || { tahap: 'cetak' }).tahap,
+        tahap: (proses.get(m.proses) || { tahap: null }).tahap,
         kapasitasPerJam: Number(m.kapasitas_per_jam),
       }));
   }
 
-  function keLangkah(l, nama) {
+  function keLangkah(l, nama, tahap) {
     return {
       proses: l.proses,
-      mesinId: l.mesin_id,
+      tahap: tahap(l.proses),
       status: l.status,
-      operator: nama(l.operator_id),
-      mulaiAt: l.mulai_at,
-      jalanSejak: l.jalan_sejak,
-      akumulasiMs: Number(l.akumulasi_ms) || 0,
-      berhentiSejak: l.berhenti_sejak,
-      alasanBerhenti: l.alasan_berhenti,
-      selesaiAt: l.selesai_at,
+      mesinIds: daftar(l.mesin_ids),
+      diterimaOleh: nama(l.diterima_oleh),
+      diterimaAt: l.diterima_at || null,
+      diserahkanOleh: nama(l.diserahkan_oleh),
+      selesaiAt: l.selesai_at || null,
       qtyBaik: angkaAtauNull(l.qty_baik),
       qtyReject: angkaAtauNull(l.qty_reject),
     };
@@ -55,8 +52,9 @@
 
   function keDokumen(j) {
     const material = [...daftar(j.jo_material)].sort((a, b) => a.urut - b.urut);
+    const rincian = [...daftar(j.jo_item)].sort((a, b) => a.urut - b.urut);
     const adaIsi = [j.no_po, j.kode_item, j.ukuran, j.spec, j.catatan, j.tgl_jo, j.nama_file_pdf].some(Boolean);
-    if (!adaIsi && !material.length) return null;
+    if (!adaIsi && !material.length && !rincian.length) return null;
     return {
       namaFile: j.nama_file_pdf || '',
       noPo: j.no_po || '',
@@ -65,22 +63,24 @@
       spec: j.spec || '',
       catatan: j.catatan || '',
       tglJo: j.tgl_jo || null,
+      rincian: rincian.map((r) => ({ kode: r.kode, nama: r.nama, ukuran: r.ukuran, qty: angkaAtauNull(r.qty) })),
       material: material.map((m) => ({ kode: m.kode, nama: m.nama, jumlah: angkaAtauNull(m.jumlah), satuan: m.satuan })),
     };
   }
 
-  function keJo(j, nama) {
+  function keJo(j, nama, tahap) {
     return {
       noJo: j.no_jo,
+      kodeQr: j.kode_qr,
       noSo: j.no_so,
       customer: j.customer,
       item: j.item,
       qty: Number(j.qty),
       tglKirim: j.tgl_kirim,
       pentingSales: Boolean(j.penting_sales),
-      pentingTL: j.penting_tl === null || j.penting_tl === undefined ? null : Boolean(j.penting_tl),
+      pentingPpic: j.penting_ppic === null || j.penting_ppic === undefined ? null : Boolean(j.penting_ppic),
       kesiapan: { material: Boolean(j.siap_material), plat: Boolean(j.siap_plat), sampel: Boolean(j.siap_sampel) },
-      langkah: [...daftar(j.langkah)].sort((a, b) => a.urut - b.urut).map((l) => keLangkah(l, nama)),
+      langkah: [...daftar(j.langkah)].sort((a, b) => a.urut - b.urut).map((l) => keLangkah(l, nama, tahap)),
       dokumen: keDokumen(j),
       terkirimAt: j.terkirim_at || null,
       dibuatAt: j.dibuat_at,
@@ -90,45 +90,44 @@
   function keRiwayat(r, nama) {
     return {
       at: r.at,
-      noJo: r.no_jo,
-      langkahIdx: r.urut === null || r.urut === undefined ? -1 : r.urut - 1,
+      noJo: r.no_jo || null,
+      kode: r.kode,
+      urut: angkaAtauNull(r.urut),
+      proses: r.proses || null,
+      area: r.area,
       aksi: r.aksi,
-      operator: nama(r.operator_id),
-      stasiunId: r.mesin_id || STASIUN_GUDANG,
+      oleh: nama(r.oleh),
+      ditolak: Boolean(r.ditolak),
       alasan: r.alasan || null,
+      mesinIds: daftar(r.mesin_ids),
       qtyBaik: angkaAtauNull(r.qty_baik),
       qtyReject: angkaAtauNull(r.qty_reject),
     };
   }
 
   /**
-   * @param {{ proses, mesin, profil, jo, riwayat, antrean, logUrutan }} baris hasil query Supabase
-   * @returns {object} state berbentuk sama dengan prototipe
+   * @param {{ proses, mesin, profil, jo, riwayat }} baris hasil query Supabase
+   * @returns {object} state berbentuk sama dengan mode demo
    */
   function keState(baris) {
     const nama = petaNama(baris.profil);
-    const antrean = Object.fromEntries(
-      daftar(baris.antrean).map((a) => [
-        a.mesin_id,
-        {
-          tanggal: a.tanggal,
-          urutan: daftar(a.urutan),
-          p1: daftar(a.p1),
-          ditetapkan: a.ditetapkan_oleh ? { oleh: nama(a.ditetapkan_oleh), at: a.ditetapkan_at } : null,
-        },
-      ]),
-    );
+    const proses = [...daftar(baris.proses)].sort((a, b) => a.urut - b.urut).map((p) => ({ nama: p.nama, tahap: p.tahap }));
+    const petaTahap = new Map(proses.map((p) => [p.nama, p.tahap]));
+    const tahap = (n) => petaTahap.get(n) || null;
     return {
+      proses,
       mesin: keMesin(baris),
       jo: daftar(baris.jo)
-        .map((j) => keJo(j, nama))
+        .map((j) => keJo(j, nama, tahap))
         .sort((a, b) => String(a.dibuatAt).localeCompare(String(b.dibuatAt)) || a.noJo.localeCompare(b.noJo)),
-      antrean,
-      riwayat: [...daftar(baris.riwayat)].sort((a, b) => String(a.at).localeCompare(String(b.at))).map((r) => keRiwayat(r, nama)),
-      logUrutan: [...daftar(baris.logUrutan)]
-        .sort((a, b) => String(a.at).localeCompare(String(b.at)))
-        .map((l) => ({ at: l.at, mesinId: l.mesin_id, oleh: nama(l.oleh), alasan: l.alasan, sebelum: daftar(l.sebelum), sesudah: daftar(l.sesudah) })),
+      riwayat: [...daftar(baris.riwayat)].sort((a, b) => a.id - b.id).map((r) => keRiwayat(r, nama)),
     };
+  }
+
+  /** Jawaban RPC scan_jo; RPC lain tidak mengirim hasil (berhasil bila tanpa galat). */
+  function keHasil(data) {
+    if (!data || typeof data !== 'object' || typeof data.ok !== 'boolean') return { ok: true, pesan: '', duplikat: false };
+    return { ok: data.ok, pesan: data.pesan || '', duplikat: data.duplikat === true };
   }
 
   /** Isian form Input JO -> argumen RPC buat_jo. */
@@ -145,7 +144,7 @@
       siap_material: kesiapan.material === true,
       siap_plat: kesiapan.plat === true,
       siap_sampel: kesiapan.sampel === true,
-      langkah: daftar(input.langkah).map((l) => ({ proses: l.proses, mesin_id: l.mesinId })),
+      rute: daftar(input.langkah).map((l) => l.proses),
     };
     const d = input.dokumen;
     if (!d) return hasil;
@@ -159,38 +158,32 @@
         spec: d.spec,
         catatan: d.catatan,
         tgl_jo: d.tglJo,
+        rincian: daftar(d.rincian).map((r) => ({ kode: r.kode, nama: r.nama, ukuran: r.ukuran, qty: r.qty })),
         material: daftar(d.material).map((m) => ({ kode: m.kode, nama: m.nama, jumlah: m.jumlah, satuan: m.satuan })),
       },
     };
   }
 
-  /** Perintah scan prototipe -> argumen RPC scan_aksi. */
+  const bulatAtauNull = (v) => (Number.isInteger(v) ? v : null);
+
+  /** Perintah scan -> argumen RPC scan_jo. Pelaku tidak dikirim: server memakai akun yang masuk. */
   function scanKeRpc(p) {
     return {
-      p_no_jo: p.noJo,
-      p_stasiun: p.stasiunId,
+      p_kode: p.kode,
+      p_area: p.area,
       p_aksi: p.aksi,
-      p_alasan: p.alasan || null,
-      p_qty_baik: p.qtyBaik === undefined ? null : p.qtyBaik,
-      p_qty_reject: p.qtyReject === undefined ? null : p.qtyReject,
+      p_urut: bulatAtauNull(p.urut),
+      p_mesin_ids: Array.isArray(p.mesinIds) ? p.mesinIds : null,
+      p_qty_baik: bulatAtauNull(p.qtyBaik),
+      p_qty_reject: bulatAtauNull(p.qtyReject),
     };
-  }
-
-  /** Tanggal 'YYYY-MM-DD' di zona waktu pabrik (sama dengan hari_ini() di database). */
-  function tanggalDiZona(tanggal, zona) {
-    const bagian = new Intl.DateTimeFormat('en-CA', { timeZone: zona, year: 'numeric', month: '2-digit', day: '2-digit' })
-      .formatToParts(tanggal)
-      .reduce((acc, p) => ({ ...acc, [p.type]: p.value }), {});
-    return `${bagian.year}-${bagian.month}-${bagian.day}`;
   }
 
   const RPC = {
     buatJo: (d) => ['buat_jo', { p: joKeRpc(d) }],
     aturKesiapan: ({ noJo, kunci, nilai }) => ['atur_kesiapan', { p_no_jo: noJo, p_kunci: kunci, p_nilai: nilai }],
-    aturPentingTL: ({ noJo, nilai }) => ['atur_penting_tl', { p_no_jo: noJo, p_nilai: nilai }],
-    scan: (p) => ['scan_aksi', scanKeRpc(p)],
-    ubahUrutan: ({ mesinId, urutan, alasan }) => ['ubah_urutan', { p_mesin: mesinId, p_urutan: urutan, p_alasan: alasan }],
-    tetapkanJadwal: ({ mesinId }) => ['tetapkan_jadwal', { p_mesin: mesinId }],
+    aturPenting: ({ noJo, nilai }) => ['atur_penting', { p_no_jo: noJo, p_nilai: nilai }],
+    scan: (p) => ['scan_jo', scanKeRpc(p)],
   };
 
   /** Nama aksi layar -> [nama fungsi RPC, argumen]. */
@@ -199,7 +192,7 @@
     return RPC[nama](argumen || {});
   }
 
-  /** Login operator memakai NIK; Supabase Auth butuh email, jadi dibentuk dari NIK. */
+  /** Login memakai NIK; Supabase Auth butuh email, jadi dibentuk dari NIK. */
   function emailDariNik(nik, domain) {
     const bersih = String(nik || '').trim();
     if (!POLA_NIK.test(bersih)) throw new Error('NIK wajib diisi (huruf/angka saja).');
@@ -210,6 +203,7 @@
     [/invalid login credentials/i, 'NIK atau PIN salah.'],
     [/failed to fetch|networkerror|network request failed|load failed/i, 'Tidak terhubung ke server. Periksa koneksi internet.'],
     [/jwt expired|invalid jwt/i, 'Sesi login habis. Silakan masuk lagi.'],
+    [/out of range for type integer/i, 'Angka terlalu besar.'],
     [/permission denied/i, 'Akun ini tidak punya izin untuk tindakan tersebut.'],
   ];
 
@@ -221,5 +215,5 @@
     return khusus ? khusus[1] : pesan;
   }
 
-  return { keState, joKeRpc, scanKeRpc, aksiKeRpc, tanggalDiZona, emailDariNik, pesanGalat };
+  return { keState, keHasil, joKeRpc, scanKeRpc, aksiKeRpc, emailDariNik, pesanGalat };
 });
