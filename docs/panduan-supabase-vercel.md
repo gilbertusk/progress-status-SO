@@ -8,7 +8,7 @@ Aplikasi punya dua mode, dipilih otomatis dari isi `js/konfigurasi.js`:
 | **Supabase** | keduanya diisi | database bersama, realtime antar perangkat | NIK + PIN |
 
 Logika layar sama di kedua mode. Di mode Supabase, setiap perubahan dikirim ke fungsi database
-(RPC). Database menolak perubahan yang melanggar aturan, misalnya "belum SELESAI tidak boleh pindah",
+(RPC). Database menolak perubahan yang melanggar aturan, misalnya "belum SERAH tidak boleh pindah",
 meskipun ada yang mencoba mengakalinya dari HP.
 
 ---
@@ -27,7 +27,7 @@ Buka **SQL Editor**, lalu jalankan isi file berikut **berurutan**, satu per satu
 2. `supabase/migrations/20261218000200_logika.sql`
 3. `supabase/migrations/20261218000300_akses.sql`
 4. `supabase/migrations/20261218000400_storage.sql`
-5. `supabase/seed.sql` (master proses, 10 mesin, alasan berhenti — sesuaikan dengan pabrik)
+5. `supabase/seed.sql` (master proses dan 10 mesin — sesuaikan dengan pabrik)
 
 > File `0400_storage.sql` belum pernah diuji di Supabase sungguhan. Kalau muncul galat di file itu,
 > catat pesannya. Aplikasi tetap jalan tanpa file ini (PDF asli belum diunggah ke server).
@@ -47,21 +47,32 @@ Login memakai **NIK + PIN**. Di Supabase, akunnya dibuat sebagai email `<nik>@pa
 Untuk tiap orang:
 
 1. **Authentication → Users → Add user → Create new user**
-   - Email: mis. `o01@pabrik.local`
+   - Email: mis. `t01@pabrik.local`
    - Password: PIN 6 digit
    - Centang **Auto Confirm User**
 2. Daftarkan perannya di **SQL Editor**:
 
 ```sql
-insert into profil (id, nik, nama, peran)
-select id, 'O01', 'Andi', 'operator' from auth.users where email = 'o01@pabrik.local';
+insert into profil (id, nik, nama, peran, area)
+select id, 'T01', 'Andi', 'tl_area', '{cetak}' from auth.users where email = 't01@pabrik.local';
 ```
 
-Peran yang tersedia: `admin_ppic`, `tl_ppic`, `operator`, `gudang`, `sales`.
+Peran yang tersedia:
+
+| Peran | Untuk | `area` |
+|---|---|---|
+| `tl_area` | TL area: TERIMA, pilih mesin, SERAH | wajib, boleh lebih dari satu: `plat`, `cetak`, `finishing`, `qc`, `gudang` |
+| `admin_ppic` | input JO, cetak QR, kesiapan, rute | `'{}'` |
+| `ppic` | keputusan prioritas | `'{}'` |
+| `master` | semua hak | `'{}'` |
+| `lihat` | Sales, CS, manajemen, TV papan | `'{}'` |
+
+TL pengganti: `update profil set area = '{cetak,finishing}' where nik = 'T01';`
+
 Akun yang belum punya baris `profil` tidak bisa masuk. Untuk menonaktifkan seseorang:
 
 ```sql
-update profil set aktif = false where nik = 'O01';
+update profil set aktif = false where nik = 'T01';
 ```
 
 Orang itu langsung dikeluarkan saat aplikasinya memuat data berikutnya.
@@ -80,8 +91,12 @@ window.KONFIGURASI = Object.freeze({
   supabaseUrl: 'https://xxxxxxxx.supabase.co',
   supabaseAnonKey: 'eyJ…',
   domainEmailNik: 'pabrik.local',
+  alamatAplikasi: 'https://alamat-tetap-anda/',
 });
 ```
+
+> `alamatAplikasi` dicetak di dalam QR. Tentukan domain tetap dulu sebelum mencetak slip sungguhan,
+> karena QR yang sudah ditempel tidak ikut berubah kalau alamatnya pindah.
 
 > **Jangan pernah** memakai kunci `service_role` / `secret` di file ini. Kunci itu melewati semua
 > pengamanan database. Kunci anon aman ditaruh di browser karena aksesnya dijaga RLS.
@@ -115,9 +130,9 @@ Proyek Supabase gratis dijeda setelah 7 hari tidak dipakai. Cek harga terbaru di
 ## Batasan saat ini
 
 - Papan memuat JO yang belum terkirim + yang terkirim 30 hari terakhir (maks. 2.000 JO),
-  500 scan terakhir, dan 200 catatan ubah urutan terakhir.
+  dan 500 scan terakhir.
 - Setiap perubahan dari perangkat lain membuat aplikasi memuat ulang data (bukan per baris).
   Cukup untuk puluhan perangkat. Kalau nanti terasa lambat, bisa dioptimalkan.
 - Belum ada mode offline. Saat internet putus, scan gagal dengan pesan jelas dan perlu diulang.
-- "Hari ini" untuk antrean memakai zona waktu WIB (Asia/Jakarta), sama dengan database.
+- Tanggal "hari ini" di database memakai WIB (Asia/Jakarta).
 - File PDF asli belum diunggah ke Storage. Hanya data hasil bacaannya yang disimpan.

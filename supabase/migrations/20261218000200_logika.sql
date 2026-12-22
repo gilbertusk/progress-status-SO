@@ -1,7 +1,7 @@
 -- =====================================================================
 -- Logika bisnis di server (padanan js/domain.js).
 -- Semua perubahan data lewat fungsi di bawah ini (RPC Supabase):
---   buat_jo, atur_kesiapan, atur_penting_tl, scan_aksi, ubah_urutan, tetapkan_jadwal
+--   buat_jo, atur_kesiapan, atur_penting, scan_jo
 -- Fungsi "security definer" berjalan sebagai pemilik tabel, tetapi
 -- selalu memeriksa peran pemanggil lebih dulu (wajib_peran).
 -- =====================================================================
@@ -39,176 +39,24 @@ language sql immutable as $$
   select nullif(left(trim(v), batas), '')
 $$;
 
--- ------------------------------------------------------------ prioritas
-
-/** P1 penting+mendesak, P2 penting, P3 mendesak, P4 lainnya. Penting = keputusan TL, atau pengajuan Sales. */
-create or replace function prioritas_jo(j jo, p_hari date default hari_ini()) returns text
-language sql stable set search_path = public, pg_temp as $$
-  select case
-           when penting and mendesak then 'P1'
-           when penting then 'P2'
-           when mendesak then 'P3'
-           else 'P4'
-         end
-  from (
-    select coalesce(j.penting_tl, j.penting_sales) as penting,
-           (j.tgl_kirim - p_hari) <= (select ambang_mendesak_hari from pengaturan where id = 1) as mendesak
-  ) x
-$$;
-
--- ------------------------------------------------------------ antrean
-
-/**
- * JO yang menunggu di mesin, sesuai urutan kerja (padanan susunAntrean).
- * Tanpa urutan tersimpan hari ini: otomatis (prioritas, tanggal kirim, No. JO).
- * Dengan urutan tersimpan: JO baru P1 (termasuk yang naik jadi P1 sesudahnya) menyela
- * tepat setelah P1 yang sudah di depan; JO baru lainnya masuk paling belakang.
- */
-create or replace function antrean_mesin(p_mesin text, p_hari date default hari_ini())
-returns table (posisi int, no_jo text, prioritas text)
-language sql stable set search_path = public, pg_temp as $$
-  with kandidat as (
-    select j.no_jo, j.tgl_kirim, prioritas_jo(j, p_hari) as prio
-    from jo j
-    join lateral (
-      select l.mesin_id, l.status
-      from langkah l
-      where l.no_jo = j.no_jo and l.status <> 'selesai'
-      order by l.urut
-      limit 1
-    ) aktif on true
-    where j.terkirim_at is null
-      and j.siap_material and j.siap_plat and j.siap_sampel
-      and aktif.mesin_id = p_mesin
-      and aktif.status = 'menunggu'
-  ),
-  simpan as (
-    select a.urutan, a.p1 from antrean_tersimpan a where a.mesin_id = p_mesin and a.tanggal = p_hari
-  ),
-  tersimpan as (
-    select k.no_jo, k.tgl_kirim, k.prio, u.ord,
-           (k.prio = 'P1' and not (k.no_jo = any (s.p1))) as naik
-    from kandidat k
-    cross join simpan s
-    join lateral unnest(s.urutan) with ordinality as u(no, ord) on u.no = k.no_jo
-  ),
-  dasar as (select * from tersimpan where not naik),
-  batas as (select coalesce(min(ord) filter (where prio <> 'P1'), 2147483647) as nilai from dasar),
-  baru as (
-    select k.no_jo, k.tgl_kirim, k.prio
-    from kandidat k
-    where exists (select 1 from simpan)
-      and not exists (select 1 from tersimpan t where t.no_jo = k.no_jo)
-    union all
-    select t.no_jo, t.tgl_kirim, t.prio from tersimpan t where t.naik
-  ),
-  semua as (
-    select k.no_jo, k.tgl_kirim, k.prio, 0 as grup, null::bigint as ord
-    from kandidat k
-    where not exists (select 1 from simpan)
-    union all
-    select d.no_jo, d.tgl_kirim, d.prio, case when d.ord < b.nilai then 1 else 3 end, d.ord
-    from dasar d cross join batas b
-    union all
-    select n.no_jo, n.tgl_kirim, n.prio, case when n.prio = 'P1' then 2 else 4 end, null
-    from baru n
-  )
-  select (row_number() over (order by grup, ord nulls last, prio, tgl_kirim, no_jo))::int,
-         no_jo,
-         prio
-  from semua
-  order by 1
-$$;
-
-/** Antrean semua mesin aktif, untuk layar Antrean dan papan. */
-create or replace view v_antrean with (security_invoker = true) as
-  select m.id as mesin_id, a.posisi, a.no_jo, a.prioritas
-  from mesin m
-  cross join lateral antrean_mesin(m.id) a
-  where m.aktif;
-
--- Simpan urutan (dipakai ubah_urutan & tetapkan_jadwal; tidak dipanggil langsung)
-create or replace function simpan_antrean(
-  p_mesin text, p_urutan text[], p_hari date, p_manual boolean, p_ditetapkan_oleh uuid
-) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_p1 text[] := array(
-    select u.no from unnest(p_urutan) u(no) join jo j on j.no_jo = u.no where prioritas_jo(j, p_hari) = 'P1'
-  );
-begin
-  insert into antrean_tersimpan as a (mesin_id, tanggal, urutan, p1, diubah_manual, ditetapkan_oleh, ditetapkan_at)
-  values (p_mesin, p_hari, p_urutan, v_p1, p_manual, p_ditetapkan_oleh,
-          case when p_ditetapkan_oleh is not null then now() end)
-  on conflict (mesin_id, tanggal) do update
-    set urutan = excluded.urutan,
-        p1 = excluded.p1,
-        diubah_manual = a.diubah_manual or excluded.diubah_manual,
-        ditetapkan_oleh = coalesce(excluded.ditetapkan_oleh, a.ditetapkan_oleh),
-        ditetapkan_at = coalesce(excluded.ditetapkan_at, a.ditetapkan_at),
-        diubah_at = now();
-end
-$$;
-
-/** TL PPIC mengubah urutan antrean satu mesin. Alasan wajib dan tercatat. */
-create or replace function ubah_urutan(p_mesin text, p_urutan text[], p_alasan text) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_user uuid := wajib_peran('tl_ppic');
-  v_hari date := hari_ini();
-  v_alasan text := teks_bersih(p_alasan, 300);
-  v_min int := (select min_panjang_alasan from pengaturan where id = 1);
-  v_sebelum text[];
-begin
-  if p_mesin is null or p_urutan is null then raise exception 'Mesin dan urutan wajib diisi.'; end if;
-  if coalesce(length(v_alasan), 0) < v_min then
-    raise exception 'Alasan ubah urutan wajib diisi (minimal % huruf).', v_min;
-  end if;
-  perform pg_advisory_xact_lock(hashtext('antrean:' || p_mesin));
-  v_sebelum := array(select a.no_jo from antrean_mesin(p_mesin, v_hari) a order by a.posisi);
-  if array(select unnest(v_sebelum) order by 1) is distinct from array(select unnest(p_urutan) order by 1) then
-    raise exception 'Isi antrean sudah berubah. Buka ulang antrean lalu coba lagi.';
-  end if;
-  if v_sebelum = p_urutan then
-    raise exception 'Urutan belum diubah.';
-  end if;
-  perform simpan_antrean(p_mesin, p_urutan, v_hari, true, null);
-  insert into log_urutan (mesin_id, oleh, alasan, sebelum, sesudah)
-  values (p_mesin, v_user, v_alasan, v_sebelum, p_urutan);
-end
-$$;
-
-/** TL PPIC mengunci urutan hari ini sebagai jadwal. */
-create or replace function tetapkan_jadwal(p_mesin text) returns void
-language plpgsql security definer set search_path = public, pg_temp as $$
-declare
-  v_user uuid := wajib_peran('tl_ppic');
-  v_hari date := hari_ini();
-begin
-  perform pg_advisory_xact_lock(hashtext('antrean:' || p_mesin));
-  perform simpan_antrean(
-    p_mesin, array(select a.no_jo from antrean_mesin(p_mesin, v_hari) a order by a.posisi), v_hari, false, v_user
-  );
-end
-$$;
-
 -- ------------------------------------------------------------ input JO
 
 /**
- * Admin PPIC menyimpan JO baru beserta alurnya (dan data PDF bila ada) dalam satu transaksi.
+ * Admin PPIC menyimpan JO baru beserta rutenya (dan data PDF bila ada) dalam satu transaksi.
  * p: { no_jo, no_so, customer, item, qty, tgl_kirim, penting_sales,
  *      siap_material, siap_plat, siap_sampel,
- *      langkah: [{proses, mesin_id}], dokumen?: {no_po, kode_item, ukuran, spec, catatan, tgl_jo,
+ *      rute: ["Plat", "Flexo", "QC"], dokumen?: {no_po, kode_item, ukuran, spec, catatan, tgl_jo,
  *      nama_file, file_pdf, material: [{kode, nama, jumlah, satuan}]} }
+ * Langkah Gudang ditambahkan otomatis di akhir rute; kode QR dibuat server.
  */
 create or replace function buat_jo(p jsonb) returns text
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_user uuid := wajib_peran('admin_ppic', 'tl_ppic');
+  v_user uuid := wajib_peran('admin_ppic', 'master');
   v_no text := upper(trim(p ->> 'no_jo'));
-  v_langkah jsonb := coalesce(p -> 'langkah', '[]'::jsonb);
+  v_rute text[];
+  v_kode text;
   v_dok jsonb := coalesce(p -> 'dokumen', '{}'::jsonb);
-  v_n int;
   v_qty int;
   v_tgl date;
 begin
@@ -225,34 +73,39 @@ begin
   v_tgl := (p ->> 'tgl_kirim')::date;
   if v_tgl < hari_ini() then raise exception 'Tanggal kirim sudah lewat.'; end if;
 
-  if jsonb_typeof(v_langkah) <> 'array' or jsonb_array_length(v_langkah) = 0 then
-    raise exception 'Alur proses minimal satu proses.';
+  if jsonb_typeof(p -> 'rute') is distinct from 'array' or jsonb_array_length(p -> 'rute') = 0 then
+    raise exception 'Rute minimal satu proses.';
   end if;
-  v_n := jsonb_array_length(v_langkah);
-  if v_n > 30 then raise exception 'Alur proses maksimal 30 proses.'; end if;
+  if jsonb_array_length(p -> 'rute') > 30 then raise exception 'Rute maksimal 30 proses.'; end if;
+  v_rute := array(select r.nama from jsonb_array_elements_text(p -> 'rute') with ordinality as r(nama, ord) order by r.ord);
   if teks_bersih(v_dok ->> 'file_pdf') is not null
      and ((v_dok ->> 'file_pdf') !~ '^[0-9]{4}/[A-Za-z0-9._-]+\.pdf$' or (v_dok ->> 'file_pdf') ~ '\.\.') then
     raise exception 'Format path file PDF tidak valid.';
   end if;
-  if (select tahap from proses where nama = v_langkah -> (v_n - 1) ->> 'proses') is distinct from 'qc' then
-    raise exception 'Alur proses harus diakhiri QC.';
+  if exists (select 1 from unnest(v_rute) r(nama) where not exists (select 1 from proses where nama = r.nama)) then
+    raise exception 'Rute memuat proses yang tidak dikenal.';
   end if;
-  if exists (
-    select 1
-    from jsonb_array_elements(v_langkah) e
-    where not exists (
-      select 1 from mesin m where m.id = e ->> 'mesin_id' and m.proses = e ->> 'proses' and m.aktif
-    )
-  ) then
-    raise exception 'Setiap proses harus punya mesin yang sesuai.';
+  if exists (select 1 from unnest(v_rute) r(nama) join proses using (nama) where tahap = 'gudang') then
+    raise exception 'Gudang ditambahkan otomatis di akhir rute.';
+  end if;
+  if exists (select 1 from unnest(v_rute) with ordinality r(nama, ord) join proses using (nama) where tahap = 'plat' and ord > 1) then
+    raise exception 'Plat hanya boleh di awal rute.';
+  end if;
+  if (select tahap from proses where nama = v_rute[cardinality(v_rute)]) <> 'qc' then
+    raise exception 'Rute harus diakhiri QC.';
   end if;
 
+  loop
+    v_kode := kode_qr_acak();
+    exit when not exists (select 1 from jo where kode_qr = v_kode);
+  end loop;
+
   insert into jo (
-    no_jo, no_so, customer, item, qty, tgl_kirim, penting_sales,
+    no_jo, kode_qr, no_so, customer, item, qty, tgl_kirim, penting_sales,
     siap_material, siap_plat, siap_sampel,
     no_po, kode_item, ukuran, spec, catatan, tgl_jo, nama_file_pdf, file_pdf, dibuat_oleh
   ) values (
-    v_no, teks_bersih(p ->> 'no_so', 100), teks_bersih(p ->> 'customer', 200), teks_bersih(p ->> 'item', 300),
+    v_no, v_kode, teks_bersih(p ->> 'no_so', 100), teks_bersih(p ->> 'customer', 200), teks_bersih(p ->> 'item', 300),
     v_qty, v_tgl, coalesce((p ->> 'penting_sales')::boolean, false),
     coalesce((p ->> 'siap_material')::boolean, false),
     coalesce((p ->> 'siap_plat')::boolean, false),
@@ -263,9 +116,18 @@ begin
     teks_bersih(v_dok ->> 'nama_file', 200), teks_bersih(v_dok ->> 'file_pdf', 300), v_user
   );
 
-  insert into langkah (no_jo, urut, proses, mesin_id)
-  select v_no, e.ord, e.val ->> 'proses', e.val ->> 'mesin_id'
-  from jsonb_array_elements(v_langkah) with ordinality as e(val, ord);
+  insert into langkah (no_jo, urut, proses)
+  select v_no, r.ord, r.nama
+  from unnest(v_rute || (select nama from proses where tahap = 'gudang' order by urut limit 1)) with ordinality as r(nama, ord);
+
+  if jsonb_typeof(v_dok -> 'rincian') = 'array' then
+    insert into jo_item (no_jo, urut, kode, nama, ukuran, qty)
+    select v_no, e.ord, coalesce(teks_bersih(e.val ->> 'kode', 100), '-'),
+           coalesce(teks_bersih(e.val ->> 'nama', 300), ''), coalesce(teks_bersih(e.val ->> 'ukuran', 100), ''),
+           case when e.val ->> 'qty' ~ '^[0-9]{1,9}$' then (e.val ->> 'qty')::int end
+    from jsonb_array_elements(v_dok -> 'rincian') with ordinality as e(val, ord)
+    where e.ord <= 200;
+  end if;
 
   if jsonb_typeof(v_dok -> 'material') = 'array' then
     insert into jo_material (no_jo, urut, kode, nama, jumlah, satuan)
@@ -281,11 +143,11 @@ begin
 end
 $$;
 
-/** Centang kesiapan (Daftar Kejar). Terkunci begitu JO mulai diproses. */
+/** Centang kesiapan. Terkunci begitu JO mulai diproses. */
 create or replace function atur_kesiapan(p_no_jo text, p_kunci text, p_nilai boolean) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_user uuid := wajib_peran('admin_ppic', 'tl_ppic');
+  v_user uuid := wajib_peran('admin_ppic', 'master');
   v_no text := upper(trim(p_no_jo));
 begin
   if p_kunci not in ('material', 'plat', 'sampel') then raise exception 'Kesiapan % tidak dikenal.', p_kunci; end if;
@@ -303,153 +165,172 @@ begin
 end
 $$;
 
-/** Keputusan TL PPIC soal "penting" (null = kembali ikut pengajuan Sales). */
-create or replace function atur_penting_tl(p_no_jo text, p_nilai boolean) returns void
+/** Keputusan PPIC soal "penting" (null = kembali ikut pengajuan Sales). */
+create or replace function atur_penting(p_no_jo text, p_nilai boolean) returns void
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_user uuid := wajib_peran('tl_ppic');
+  v_user uuid := wajib_peran('ppic', 'master');
 begin
-  update jo set penting_tl = p_nilai where no_jo = upper(trim(p_no_jo)) and terkirim_at is null;
+  update jo set penting_ppic = p_nilai where no_jo = upper(trim(p_no_jo)) and terkirim_at is null;
   if not found then raise exception 'JO % tidak ditemukan atau sudah dikirim.', upper(trim(p_no_jo)); end if;
 end
 $$;
 
 -- ------------------------------------------------------------ scan
 
-/** KIRIM di gudang: hanya JO yang semua prosesnya (termasuk QC) selesai. */
-create or replace function scan_gudang(v_jo jo, p_aksi aksi_scan, v_user uuid) returns jsonb
-language plpgsql security definer set search_path = public, pg_temp as $$
+/** Qty yang diterima langkah ini = hasil baik terakhir sebelumnya, atau qty JO. */
+create or replace function qty_masuk(p_no_jo text, p_urut int) returns int
+language sql stable set search_path = public, pg_temp as $$
+  select coalesce(
+    (select qty_baik from langkah where no_jo = p_no_jo and urut < p_urut and qty_baik is not null order by urut desc limit 1),
+    (select qty from jo where no_jo = p_no_jo)
+  )
+$$;
+
+/** Aturan sebelum aksi: peran, area sesuai rute, status, dan kesiapan. Melempar galat (P0001) bila ditolak. */
+create or replace function periksa_scan(v_profil profil, v_jo jo, v_l langkah, v_tahap area_produksi, p_area area_produksi, p_aksi aksi_scan, p_urut int)
+returns void
+language plpgsql stable set search_path = public, pg_temp as $$
+declare
+  v_kurang text;
 begin
-  if p_aksi <> 'kirim' then raise exception 'Di gudang hanya ada aksi KIRIM.'; end if;
-  if exists (select 1 from langkah where no_jo = v_jo.no_jo and status <> 'selesai') then
-    raise exception '% belum lolos semua proses (termasuk QC). Barang belum boleh masuk gudang.', v_jo.no_jo;
+  if not (v_profil.peran = 'master' or (v_profil.peran = 'tl_area' and p_area = any (v_profil.area))) then
+    raise exception 'Akun ini tidak berhak scan di area %.', p_area;
   end if;
-  update jo set terkirim_at = now() where no_jo = v_jo.no_jo;
-  insert into riwayat_scan (no_jo, aksi, operator_id) values (v_jo.no_jo, 'kirim', v_user);
-  return jsonb_build_object('no_jo', v_jo.no_jo, 'aksi', 'kirim');
+  if v_jo.no_jo is null then raise exception 'JO dengan kode ini tidak ditemukan.'; end if;
+  if v_jo.terkirim_at is not null then raise exception '% sudah dikirim.', v_jo.no_jo; end if;
+  if v_tahap <> p_area then
+    if v_l.status = 'dikerjakan' then
+      raise exception '% masih dikerjakan di % dan belum di-scan SERAH. Barang tidak boleh pindah.', v_jo.no_jo, v_l.proses;
+    end if;
+    raise exception '% sekarang menunggu diterima di %, bukan di area ini.', v_jo.no_jo, v_l.proses;
+  end if;
+  if v_l.status = 'menunggu' then
+    v_kurang := concat_ws(', ',
+      case when not v_jo.siap_material then 'Material' end,
+      case when not v_jo.siap_plat and v_tahap <> 'plat' then 'Plat/film' end,
+      case when not v_jo.siap_sampel then 'Master sampel' end);
+    if v_kurang <> '' then raise exception '% belum siap (kurang: %).', v_jo.no_jo, v_kurang; end if;
+  end if;
+  if p_aksi <> 'cek' and p_urut <> v_l.urut then
+    raise exception '% sudah pindah langkah sejak layar ini dibuka. Scan ulang.', v_jo.no_jo;
+  end if;
+  if p_aksi <> 'cek' and (p_aksi = 'terima') <> (v_l.status = 'menunggu') then
+    raise exception '% tidak berlaku: % berstatus %.', upper(p_aksi::text), v_jo.no_jo, upper(v_l.status::text);
+  end if;
+end
+$$;
+
+/** Ubah langkah sesuai aksi yang sudah lolos periksa_scan. */
+create or replace function jalankan_scan(
+  v_user uuid, v_l langkah, v_tahap area_produksi, p_aksi aksi_scan, p_mesin_ids text[], p_qty_baik int, p_qty_reject int
+) returns langkah
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_mesin text[] := array(select id from mesin where proses = v_l.proses and aktif order by id);
+  v_pilihan text[] := array(select distinct m from unnest(p_mesin_ids) m where m is not null order by m);
+  v_masuk int;
+  v_toleransi int := (select toleransi_qty_persen from pengaturan where id = 1);
+begin
+  if p_aksi = 'terima' then
+    update langkah set status = 'dikerjakan', diterima_oleh = v_user, diterima_at = now(),
+                       mesin_ids = case when cardinality(v_mesin) = 1 then v_mesin else '{}' end
+     where no_jo = v_l.no_jo and urut = v_l.urut returning * into v_l;
+    return v_l;
+  end if;
+
+  if p_aksi = 'mesin' then
+    if cardinality(v_pilihan) = 0 or not (v_pilihan <@ v_mesin) then
+      raise exception 'Pilih mesin untuk proses %.', v_l.proses;
+    end if;
+    update langkah set mesin_ids = v_pilihan where no_jo = v_l.no_jo and urut = v_l.urut returning * into v_l;
+    return v_l;
+  end if;
+
+  -- serah
+  if v_tahap = 'plat' then
+    p_qty_baik := null;
+    p_qty_reject := null;
+    update jo set siap_plat = true where no_jo = v_l.no_jo;
+  else
+    if cardinality(v_mesin) > 0 and cardinality(v_l.mesin_ids) = 0 then
+      raise exception 'Pilih mesin yang dipakai dulu sebelum SERAH.';
+    end if;
+    if p_qty_baik is null or p_qty_baik <= 0 then raise exception 'Qty baik harus angka bulat lebih dari 0.'; end if;
+    if p_qty_reject is null or p_qty_reject < 0 then raise exception 'Reject harus angka bulat, minimal 0.'; end if;
+    v_masuk := qty_masuk(v_l.no_jo, v_l.urut);
+    if p_qty_baik::bigint + p_qty_reject > floor(v_masuk::numeric * (100 + v_toleransi) / 100) then
+      raise exception 'Baik + reject (%) melebihi qty diterima % + toleransi %.',
+        p_qty_baik::bigint + p_qty_reject, v_masuk, v_toleransi || '%';
+    end if;
+  end if;
+  update langkah set status = 'selesai', diserahkan_oleh = v_user, selesai_at = now(),
+                     qty_baik = p_qty_baik, qty_reject = p_qty_reject
+   where no_jo = v_l.no_jo and urut = v_l.urut returning * into v_l;
+  if v_tahap = 'gudang' then update jo set terkirim_at = now() where no_jo = v_l.no_jo; end if;
+  return v_l;
 end
 $$;
 
 /**
- * Satu scan operator: MULAI / BERHENTI / LANJUT / SELESAI di mesin, atau KIRIM di gudang ('gudang').
- * Aturan sama dengan cekScan + terapkanAksi di prototipe.
+ * Satu scan TL area (padanan prosesScan di js/domain.js).
+ * p_urut: nomor langkah yang dilihat TL. Wajib selain 'cek', supaya layar yang basi tidak mengubah langkah lain.
+ * p_kode: kode QR atau No. JO. Penolakan TIDAK dilempar sebagai galat, supaya catatannya tidak ikut batal.
+ * @returns { ok, pesan, duplikat }
  */
-create or replace function scan_aksi(
-  p_no_jo text,
-  p_stasiun text,
-  p_aksi aksi_scan,
-  p_alasan text default null,
-  p_qty_baik integer default null,
-  p_qty_reject integer default null
+create or replace function scan_jo(
+  p_kode text, p_area area_produksi, p_aksi aksi_scan, p_urut int default null,
+  p_mesin_ids text[] default null, p_qty_baik int default null, p_qty_reject int default null
 ) returns jsonb
 language plpgsql security definer set search_path = public, pg_temp as $$
 declare
-  v_gudang boolean := p_stasiun = 'gudang';
-  v_user uuid;
-  v_no text := upper(trim(coalesce(p_no_jo, '')));
+  v_profil profil;
   v_jo jo;
   v_l langkah;
-  v_boleh aksi_scan[];
-  v_lain text;
-  v_ms bigint;
-  v_alasan text := teks_bersih(p_alasan, 200);
-  v_constraint text;
+  v_tahap area_produksi;
+  v_akhir scan_event;
+  v_kode text := left(upper(trim(coalesce(p_kode, ''))), 40);
+  v_jendela interval := make_interval(secs => (select detik_scan_ganda from pengaturan where id = 1));
+  v_pesan text;
 begin
-  if v_gudang then
-    v_user := wajib_peran('gudang', 'tl_ppic');
-  else
-    v_user := wajib_peran('operator', 'tl_ppic');
-  end if;
-  if v_no = '' then raise exception 'Scan QR atau ketik No. JO dulu.'; end if;
+  select * into v_profil from profil where id = auth.uid() and aktif;
+  if not found then raise exception 'Akun belum terdaftar atau tidak aktif.' using errcode = '42501'; end if;
+  if v_kode = '' or p_area is null or p_aksi is null then raise exception 'Kode, area, dan aksi wajib diisi.'; end if;
+  if p_aksi <> 'cek' and p_urut is null then raise exception 'Nomor langkah wajib diisi.'; end if;
 
-  select * into v_jo from jo where no_jo = v_no for update;
-  if not found then raise exception 'JO % tidak ditemukan.', v_no; end if;
-  if v_jo.terkirim_at is not null then raise exception '% sudah dikirim.', v_no; end if;
-  if v_gudang then return scan_gudang(v_jo, p_aksi, v_user); end if;
+  -- Kunci baris JO: dua scan bersamaan untuk JO yang sama diproses bergantian.
+  select * into v_jo from jo where kode_qr = v_kode for update;
+  if not found then select * into v_jo from jo where no_jo = v_kode for update; end if;
+  select * into v_l from langkah where no_jo = v_jo.no_jo and status <> 'selesai' order by urut limit 1;
+  select tahap into v_tahap from proses where nama = v_l.proses;
 
-  if not exists (select 1 from mesin where id = p_stasiun) then
-    raise exception 'Stasiun % tidak dikenal.', p_stasiun;
-  end if;
-  if not (v_jo.siap_material and v_jo.siap_plat and v_jo.siap_sampel) then
-    raise exception '% belum siap (kesiapan belum lengkap). Belum boleh naik mesin.', v_no;
-  end if;
-
-  select * into v_l from langkah where no_jo = v_no and status <> 'selesai' order by urut limit 1 for update;
-  if not found then raise exception 'Semua proses % sudah selesai. Bawa ke gudang.', v_no; end if;
-  if v_l.mesin_id <> p_stasiun then
-    raise exception 'Barang belum boleh pindah. % sekarang di proses % (%), status %.',
-      v_no, v_l.proses, (select nama from mesin where id = v_l.mesin_id), upper(v_l.status::text);
-  end if;
-
-  v_boleh := case v_l.status
-               when 'jalan' then array['berhenti', 'selesai']
-               when 'berhenti' then array['lanjut', 'selesai']
-               else array['mulai']
-             end::aksi_scan[];
-  if not (p_aksi = any (v_boleh)) then
-    raise exception 'Aksi % tidak berlaku untuk % saat ini.', upper(p_aksi::text), v_no;
-  end if;
-
-  if p_aksi = 'mulai' then
-    -- mesin nonaktif tidak menerima JO baru; JO yang sudah di mesin tetap bisa diselesaikan
-    if not (select aktif from mesin where id = p_stasiun) then
-      raise exception 'Mesin % sedang nonaktif. Tidak bisa MULAI JO baru.', p_stasiun;
-    end if;
-    perform pg_advisory_xact_lock(hashtext('antrean:' || p_stasiun));
-    select l.no_jo into v_lain
-      from langkah l join jo j using (no_jo)
-     where l.mesin_id = p_stasiun and l.status in ('jalan', 'berhenti') and j.terkirim_at is null
-     limit 1;
-    if v_lain is not null then raise exception 'Mesin masih memproses %. SELESAI-kan dulu.', v_lain; end if;
-    select a.no_jo into v_lain from antrean_mesin(p_stasiun) a order by a.posisi limit 1;
-    if v_lain is not null and v_lain <> v_no then
-      raise exception 'Bukan giliran %. Giliran berikutnya: %. Minta TL PPIC ubah urutan bila perlu.', v_no, v_lain;
+  if p_aksi in ('terima', 'serah') and (v_profil.peran = 'master' or (v_profil.peran = 'tl_area' and p_area = any (v_profil.area))) then
+    select * into v_akhir from scan_event
+     where no_jo = v_jo.no_jo and not ditolak and aksi in ('terima', 'serah') order by id desc limit 1;
+    if v_akhir.aksi = p_aksi and v_akhir.area = p_area and v_akhir.urut = p_urut and clock_timestamp() - v_akhir.at < v_jendela then
+      return jsonb_build_object('ok', true, 'pesan', '', 'duplikat', true);
     end if;
   end if;
 
-  v_ms := v_l.akumulasi_ms + case
-            when v_l.status = 'jalan' then (extract(epoch from (now() - v_l.jalan_sejak)) * 1000)::bigint
-            else 0
-          end;
+  begin
+    perform periksa_scan(v_profil, v_jo, v_l, v_tahap, p_area, p_aksi, p_urut);
+    if p_aksi = 'cek' then return jsonb_build_object('ok', true, 'pesan', '', 'duplikat', false); end if;
+    v_l := jalankan_scan(v_profil.id, v_l, v_tahap, p_aksi, p_mesin_ids, p_qty_baik, p_qty_reject);
+  exception when raise_exception then
+    v_pesan := sqlerrm;   -- hanya penolakan aturan; galat lain tetap naik ke pemanggil
+  end;
 
-  case p_aksi
-    when 'mulai' then
-      update langkah set status = 'jalan', operator_id = v_user, mulai_at = now(), jalan_sejak = now()
-       where no_jo = v_no and urut = v_l.urut;
-    when 'lanjut' then
-      update langkah set status = 'jalan', operator_id = v_user, jalan_sejak = now(),
-                         berhenti_sejak = null, alasan_berhenti = null
-       where no_jo = v_no and urut = v_l.urut;
-    when 'berhenti' then
-      if v_alasan is null then raise exception 'Pilih alasan BERHENTI dulu.'; end if;
-      update langkah set status = 'berhenti', akumulasi_ms = v_ms, jalan_sejak = null,
-                         berhenti_sejak = now(), alasan_berhenti = v_alasan
-       where no_jo = v_no and urut = v_l.urut;
-    when 'selesai' then
-      if p_qty_baik is null or p_qty_baik <= 0 then raise exception 'Hasil baik harus lebih dari 0.'; end if;
-      if p_qty_reject is null or p_qty_reject < 0 then raise exception 'Reject harus angka bulat, minimal 0.'; end if;
-      update langkah set status = 'selesai', operator_id = v_user, akumulasi_ms = v_ms, jalan_sejak = null,
-                         berhenti_sejak = null, alasan_berhenti = null, selesai_at = now(),
-                         qty_baik = p_qty_baik, qty_reject = p_qty_reject
-       where no_jo = v_no and urut = v_l.urut;
-    else
-      raise exception 'Aksi % tidak dikenal.', p_aksi;
-  end case;
-
-  insert into riwayat_scan (no_jo, urut, mesin_id, aksi, operator_id, alasan, qty_baik, qty_reject)
-  values (
-    v_no, v_l.urut, p_stasiun, p_aksi, v_user,
-    case when p_aksi = 'berhenti' then v_alasan end,
-    case when p_aksi = 'selesai' then p_qty_baik end,
-    case when p_aksi = 'selesai' then p_qty_reject end
-  );
-  return jsonb_build_object('no_jo', v_no, 'urut', v_l.urut, 'aksi', p_aksi);
-exception
-  when unique_violation then
-    get stacked diagnostics v_constraint = constraint_name;
-    if v_constraint = 'langkah_satu_jo_per_mesin' then
-      raise exception 'Mesin sedang dipakai JO lain. Muat ulang lalu coba lagi.';
-    end if;
-    raise;
+  if v_pesan is null then
+    insert into scan_event (no_jo, kode, urut, proses, area, aksi, oleh, mesin_ids, qty_baik, qty_reject)
+    values (v_jo.no_jo, v_kode, v_l.urut, v_l.proses, p_area, p_aksi, v_profil.id, v_l.mesin_ids, v_l.qty_baik, v_l.qty_reject);
+  elsif not exists (
+    select 1 from (select * from scan_event where oleh = v_profil.id order by id desc limit 20) e
+    where e.ditolak and e.kode = v_kode and e.area = p_area and e.aksi = p_aksi and e.alasan = v_pesan
+      and clock_timestamp() - e.at < v_jendela
+  ) then
+    insert into scan_event (no_jo, kode, urut, proses, area, aksi, oleh, ditolak, alasan)
+    values (v_jo.no_jo, v_kode, v_l.urut, v_l.proses, p_area, p_aksi, v_profil.id, true, v_pesan);
+  end if;
+  return jsonb_build_object('ok', v_pesan is null, 'pesan', coalesce(v_pesan, ''), 'duplikat', false);
 end
 $$;

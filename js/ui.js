@@ -73,8 +73,8 @@
 
   const badgePrioritas = (p) => h('span', { class: `badge badge-${p.toLowerCase()}` }, p);
 
-  const SIMBOL_STATUS = { selesai: '✓', jalan: '▶', berhenti: '❚❚', menunggu: '' };
-  const TEKS_STATUS = { selesai: 'selesai', jalan: 'sedang jalan', berhenti: 'berhenti', menunggu: 'belum' };
+  const SIMBOL_STATUS = { selesai: '✓', dikerjakan: '▶', menunggu: '' };
+  const TEKS_STATUS = { selesai: 'selesai', dikerjakan: 'sedang dikerjakan', menunggu: 'belum' };
 
   /**
    * Alur proses milik satu JO dalam satu baris: ✓Flexo › ▶Hot Cut › QC  (1/3).
@@ -138,7 +138,20 @@
     return { dialog, tutup };
   }
 
+  /** Rincian ukuran dalam satu JO; hanya tampil bila JO berisi lebih dari satu item. */
+  function tabelRincian(rincian) {
+    if (!rincian || rincian.length < 2) return null;
+    return h(
+      'table',
+      { class: 'tabel-rincian' },
+      h('caption', null, `${rincian.length} item dalam JO ini`),
+      h('thead', null, h('tr', null, ['Kode', 'Nama', 'Ukuran', 'Qty'].map((t) => h('th', { scope: 'col' }, t)))),
+      h('tbody', null, rincian.map((r) => h('tr', null, h('td', null, r.kode), h('td', null, r.nama), h('td', null, r.ukuran), h('td', null, r.qty === null ? '–' : formatAngka(r.qty))))),
+    );
+  }
+
   root.UI = {
+    tabelRincian,
     h,
     formatAngka,
     formatTanggal,

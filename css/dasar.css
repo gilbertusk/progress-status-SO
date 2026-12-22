@@ -97,6 +97,10 @@ textarea {
   color: #fff;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 .merek {
   display: flex;
   flex-direction: column;
@@ -397,8 +401,7 @@ main:focus {
 }
 
 .alur-langkah.status-selesai { color: var(--ok); }
-.alur-langkah.status-jalan { color: var(--navy-800); font-weight: 600; }
-.alur-langkah.status-berhenti { color: var(--bahaya); }
+.alur-langkah.status-dikerjakan { color: var(--navy-800); font-weight: 600; }
 .alur-langkah.status-menunggu { color: var(--redup); }
 
 /* Alur proses satu JO dalam satu baris (kartu papan, scan, antrean). */
@@ -434,11 +437,6 @@ main:focus {
   font-weight: 700;
 }
 
-.alur-chip.posisi-sekarang.status-berhenti {
-  border-color: var(--bahaya);
-  background: var(--bahaya);
-}
-
 .alur-panah {
   color: var(--redup);
 }
@@ -463,6 +461,10 @@ main:focus {
 
 .riwayat li {
   padding: 4px 0;
+}
+
+.riwayat-ditolak {
+  color: var(--bahaya);
 }
 
 .riwayat time {
@@ -548,4 +550,35 @@ main:focus {
     max-height: none;
     overflow: visible;
   }
+}
+
+.tabel-rincian {
+  width: 100%;
+  margin: 8px 0;
+  border-collapse: collapse;
+  font-size: var(--teks-kecil);
+}
+
+.tabel-rincian caption {
+  padding-bottom: 4px;
+  font-weight: 700;
+  text-align: left;
+}
+
+.tabel-rincian th,
+.tabel-rincian td {
+  padding: 4px 6px;
+  border-bottom: 1px solid currentcolor;
+  text-align: left;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
+.tabel-rincian :is(th, td):nth-child(2) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.tabel-rincian :is(th, td):last-child {
+  text-align: right;
 }

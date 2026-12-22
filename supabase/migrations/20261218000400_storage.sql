@@ -1,7 +1,7 @@
 -- =====================================================================
 -- Penyimpanan file PDF JO asli (Supabase Storage).
 -- Bucket privat: hanya pengguna terdaftar yang bisa membuka,
--- hanya Admin/TL PPIC yang bisa mengunggah. File tidak bisa dihapus dari aplikasi.
+-- hanya Admin PPIC/Master yang bisa mengunggah. File tidak bisa dihapus dari aplikasi.
 -- Path yang disarankan: <tahun>/<No. JO>.pdf, disimpan di kolom jo.file_pdf.
 -- =====================================================================
 
@@ -15,7 +15,7 @@ create policy "jo-pdf: baca" on storage.objects for select to authenticated
 create policy "jo-pdf: unggah" on storage.objects for insert to authenticated
   with check (
     bucket_id = 'jo-pdf'
-    and (select public.peran_saya()) in ('admin_ppic', 'tl_ppic')
+    and (select public.peran_saya()) in ('admin_ppic', 'master')
     and name ~ '^[0-9]{4}/[A-Za-z0-9._-]+\.pdf$'
     and name !~ '\.\.'
   );

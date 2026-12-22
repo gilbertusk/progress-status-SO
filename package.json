@@ -1,10 +1,10 @@
 {
   "name": "progress-status-so",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Prototipe papan produksi JO: Satu JO, Satu QR, Satu Papan",
+  "description": "Tracking JO dengan QR: Satu JO, Satu QR, Satu Papan",
   "scripts": {
-    "test": "node --test tests/domain.test.js tests/baca-jo.test.js tests/peta-supabase.test.js",
+    "test": "node --test tests/domain.test.js tests/baca-jo.test.js tests/peta-supabase.test.js tests/qr.test.js",
     "test:lokal": "node --test tests/lokal/pdf-asli.test.js",
     "start": "python -m http.server 5173 --bind 127.0.0.1"
   }

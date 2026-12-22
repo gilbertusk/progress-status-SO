@@ -1,6 +1,7 @@
 -- Master data awal (sama dengan js/data.js). Kapasitas = angka contoh, ganti dengan angka pabrik.
 
 insert into proses (nama, tahap, urut) values
+  ('Plat', 'plat', 0),
   ('Woven', 'cetak', 1),
   ('Flexo', 'cetak', 2),
   ('Screen', 'cetak', 3),
@@ -9,7 +10,10 @@ insert into proses (nama, tahap, urut) values
   ('Slitting', 'finishing', 6),
   ('Hot Cut', 'finishing', 7),
   ('Laser', 'finishing', 8),
-  ('QC', 'qc', 9)
+  ('Centre Fold', 'finishing', 9),
+  ('Ultra Sonic', 'finishing', 10),
+  ('QC', 'qc', 11),
+  ('Gudang', 'gudang', 12)
 on conflict (nama) do nothing;
 
 insert into mesin (id, nama, proses, kapasitas_per_jam) values
@@ -24,12 +28,3 @@ insert into mesin (id, nama, proses, kapasitas_per_jam) values
   ('laser-1', 'Laser 1', 'Laser', 8000),
   ('qc-1', 'Meja QC 1', 'QC', 30000)
 on conflict (id) do nothing;
-
-insert into alasan_berhenti (teks, urut) values
-  ('Mesin rusak', 1),
-  ('Material habis', 2),
-  ('Ganti shift', 3),
-  ('Istirahat', 4),
-  ('Setting / ganti plat', 5),
-  ('Listrik padam', 6)
-on conflict (teks) do nothing;

@@ -1,26 +1,25 @@
 -- =====================================================================
--- Papan Produksi JO — skema inti
+-- Tracking JO dengan QR — skema inti
 -- "Satu JO, Satu QR, Satu Papan"
 --
 -- Prinsip:
 --   * Tabel hanya bisa DIBACA langsung oleh aplikasi. Semua perubahan
---     (input JO, scan, ubah urutan) lewat fungsi RPC di file _logika.sql,
+--     (input JO, scan) lewat fungsi RPC di file _logika.sql,
 --     supaya aturan pabrik tidak bisa diakali dari HP.
---   * Nama tabel/kolom bahasa Indonesia, sama dengan prototipe.
+--   * Nama tabel/kolom bahasa Indonesia, sama dengan aplikasi.
 -- =====================================================================
 
-create type peran_pengguna as enum ('admin_ppic', 'tl_ppic', 'operator', 'gudang', 'sales');
-create type tahap_proses as enum ('cetak', 'finishing', 'qc');
-create type status_langkah as enum ('menunggu', 'jalan', 'berhenti', 'selesai');
-create type aksi_scan as enum ('mulai', 'berhenti', 'lanjut', 'selesai', 'kirim');
+create type peran_pengguna as enum ('tl_area', 'admin_ppic', 'ppic', 'master', 'lihat');
+create type area_produksi as enum ('plat', 'cetak', 'finishing', 'qc', 'gudang');
+create type status_langkah as enum ('menunggu', 'dikerjakan', 'selesai');
+create type aksi_scan as enum ('cek', 'terima', 'mesin', 'serah');
 
 -- ------------------------------------------------------------ pengaturan
--- Satu baris saja. Angka yang sekarang masih asumsi bisa diubah TL PPIC.
+-- Satu baris saja, diubah Master Account.
 create table pengaturan (
   id smallint primary key default 1 check (id = 1),
-  ambang_mendesak_hari smallint not null default 7 check (ambang_mendesak_hari between 0 and 60),
-  jam_kerja_per_hari smallint not null default 16 check (jam_kerja_per_hari between 1 and 24),
-  min_panjang_alasan smallint not null default 5 check (min_panjang_alasan between 1 and 100),
+  toleransi_qty_persen smallint not null default 5 check (toleransi_qty_persen between 0 and 50),
+  detik_scan_ganda smallint not null default 60 check (detik_scan_ganda between 0 and 600),
   zona_waktu text not null default 'Asia/Jakarta'
 );
 insert into pengaturan default values;
@@ -39,49 +38,53 @@ create trigger pengaturan_zona_waktu before insert or update of zona_waktu on pe
   for each row execute function cek_zona_waktu();
 
 -- ------------------------------------------------------------ pengguna
--- Satu baris per akun Supabase Auth. Operator login dengan NIK + PIN.
+-- Satu baris per akun Supabase Auth. Login dengan NIK + PIN.
+-- area: area yang boleh di-scan TL. TL pengganti cukup ditambah areanya di sini.
 create table profil (
   id uuid primary key references auth.users (id) on delete cascade,
   nik text not null unique check (length(trim(nik)) > 0),
   nama text not null check (length(trim(nama)) > 0),
   peran peran_pengguna not null,
+  area area_produksi[] not null default '{}',
   aktif boolean not null default true,
-  dibuat_at timestamptz not null default now()
+  dibuat_at timestamptz not null default now(),
+  check (peran <> 'tl_area' or cardinality(area) > 0)
 );
 
 -- ------------------------------------------------------------ master data
 create table proses (
   nama text primary key check (length(trim(nama)) > 0),
-  tahap tahap_proses not null,
+  tahap area_produksi not null,
   urut smallint not null default 0
 );
 
 create table mesin (
-  id text primary key check (id ~ '^[a-z0-9-]+$' and id <> 'gudang'),
+  id text primary key check (id ~ '^[a-z0-9-]+$'),
   nama text not null check (length(trim(nama)) > 0),
   proses text not null references proses (nama) on update cascade,
   kapasitas_per_jam integer not null check (kapasitas_per_jam > 0),
-  aktif boolean not null default true,
-  unique (id, proses)
-);
-
-create table alasan_berhenti (
-  id smallint generated always as identity primary key,
-  teks text not null unique check (length(trim(teks)) > 0),
-  urut smallint not null default 0,
   aktif boolean not null default true
 );
+
+-- ------------------------------------------------------------ kode QR
+/** 6 karakter acak tanpa I, O, 0, 1. Memakai gen_random_uuid() (acak kriptografis, bawaan PostgreSQL). */
+create or replace function kode_qr_acak() returns text
+language sql volatile set search_path = pg_catalog, pg_temp as $$
+  select string_agg(substr('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', get_byte(u.b, i) % 32 + 1, 1), '' order by i)
+  from (select uuid_send(gen_random_uuid()) as b) u, generate_series(0, 5) i
+$$;
 
 -- ------------------------------------------------------------ job order
 create table jo (
   no_jo text primary key check (no_jo = upper(trim(no_jo)) and length(no_jo) between 1 and 40),
+  kode_qr text not null unique check (kode_qr ~ '^[A-HJ-NP-Z2-9]{6}$'),
   no_so text not null check (length(trim(no_so)) > 0),
   customer text not null check (length(trim(customer)) > 0),
   item text not null check (length(trim(item)) > 0),
   qty integer not null check (qty > 0),
   tgl_kirim date not null,
   penting_sales boolean not null default false,
-  penting_tl boolean,                       -- null = ikut pengajuan Sales
+  penting_ppic boolean,                     -- null = ikut pengajuan Sales
   siap_material boolean not null default false,
   siap_plat boolean not null default false,
   siap_sampel boolean not null default false,
@@ -101,6 +104,17 @@ create table jo (
 create index jo_aktif_idx on jo (tgl_kirim) where terkirim_at is null;
 create index jo_no_so_idx on jo (no_so);
 
+-- Rincian ukuran dari PDF JO. Pelacakan tetap per JO; ini hanya keterangan.
+create table jo_item (
+  no_jo text not null references jo (no_jo) on delete cascade,
+  urut smallint not null check (urut >= 1),
+  kode text not null,
+  nama text not null default '',
+  ukuran text not null default '',
+  qty int check (qty >= 0),
+  primary key (no_jo, urut)
+);
+
 -- Material/BOM dari PDF JO
 create table jo_material (
   no_jo text not null references jo (no_jo) on delete cascade,
@@ -112,71 +126,54 @@ create table jo_material (
   primary key (no_jo, urut)
 );
 
--- Alur proses JO: satu baris per proses, urut 1..n, terakhir QC
+-- Rute JO: satu baris per proses, urut 1..n, terakhir Gudang
 create table langkah (
   no_jo text not null references jo (no_jo) on delete cascade,
   urut smallint not null check (urut >= 1),
-  proses text not null,
-  mesin_id text not null,
+  proses text not null references proses (nama) on update cascade,
   status status_langkah not null default 'menunggu',
-  operator_id uuid references profil (id),
-  mulai_at timestamptz,
-  jalan_sejak timestamptz,
-  akumulasi_ms bigint not null default 0 check (akumulasi_ms >= 0),
-  berhenti_sejak timestamptz,
-  alasan_berhenti text,
+  mesin_ids text[] not null default '{}',   -- diperiksa scan_jo terhadap master mesin
+  diterima_oleh uuid references profil (id),
+  diterima_at timestamptz,
+  diserahkan_oleh uuid references profil (id),
   selesai_at timestamptz,
-  qty_baik integer check (qty_baik >= 0),
+  qty_baik integer check (qty_baik > 0),    -- null untuk Plat (tidak dihitung pcs)
   qty_reject integer check (qty_reject >= 0),
   primary key (no_jo, urut),
-  -- mesin harus cocok dengan prosesnya
-  foreign key (mesin_id, proses) references mesin (id, proses) on update cascade,
-  check (status <> 'jalan' or jalan_sejak is not null),
-  check (status <> 'berhenti' or (berhenti_sejak is not null and alasan_berhenti is not null)),
-  check ((status = 'selesai') = (selesai_at is not null and qty_baik is not null and qty_reject is not null)),
-  check (status <> 'selesai' or qty_baik > 0)
+  check ((status = 'menunggu') = (diterima_at is null)),
+  check ((status = 'selesai') = (selesai_at is not null)),
+  check ((qty_baik is null) = (qty_reject is null))
 );
--- Satu mesin hanya boleh memegang satu JO yang JALAN/BERHENTI.
-create unique index langkah_satu_jo_per_mesin on langkah (mesin_id) where status in ('jalan', 'berhenti');
-create index langkah_mesin_status_idx on langkah (mesin_id, status);
 
--- Jejak setiap scan (tidak pernah diubah/dihapus)
-create table riwayat_scan (
+-- Setiap scan, termasuk yang ditolak. Tidak pernah diubah atau dihapus.
+create table scan_event (
   id bigint generated always as identity primary key,
-  at timestamptz not null default now(),
-  no_jo text not null references jo (no_jo) on delete cascade,
-  urut smallint,                            -- null untuk KIRIM di gudang
-  mesin_id text references mesin (id),      -- null = gudang
+  at timestamptz not null default now(),    -- jam server
+  no_jo text references jo (no_jo) on delete restrict,   -- null = kode tidak dikenal
+  kode text not null,
+  urut smallint,
+  proses text,
+  area area_produksi not null,
   aksi aksi_scan not null,
-  operator_id uuid not null references profil (id),
+  oleh uuid not null references profil (id),
+  ditolak boolean not null default false,
   alasan text,
+  mesin_ids text[] not null default '{}',
   qty_baik integer,
   qty_reject integer,
-  check ((aksi = 'kirim') = (mesin_id is null and urut is null))
+  check (ditolak = (alasan is not null)),
+  check (ditolak or no_jo is not null)
 );
-create index riwayat_scan_jo_idx on riwayat_scan (no_jo, at desc);
-create index riwayat_scan_at_idx on riwayat_scan (at desc);
+create index scan_event_jo_idx on scan_event (no_jo, id desc);
+create index scan_event_oleh_idx on scan_event (oleh, id desc);
 
--- Urutan antrean yang diubah manual / ditetapkan TL PPIC. Hanya berlaku pada tanggalnya.
-create table antrean_tersimpan (
-  mesin_id text not null references mesin (id) on delete restrict,
-  tanggal date not null,
-  urutan text[] not null,
-  p1 text[] not null default '{}',          -- JO yang sudah P1 saat urutan disimpan
-  diubah_manual boolean not null default false,
-  ditetapkan_oleh uuid references profil (id),
-  ditetapkan_at timestamptz,
-  diubah_at timestamptz not null default now(),
-  primary key (mesin_id, tanggal)
-);
-
-create table log_urutan (
-  id bigint generated always as identity primary key,
-  at timestamptz not null default now(),
-  mesin_id text not null references mesin (id) on delete restrict,
-  oleh uuid not null references profil (id),
-  alasan text not null,
-  sebelum text[] not null,
-  sesudah text[] not null
-);
-create index log_urutan_mesin_idx on log_urutan (mesin_id, at desc);
+create or replace function tolak_ubah_log() returns trigger
+language plpgsql set search_path = public, pg_temp as $$
+begin
+  raise exception 'Catatan scan tidak boleh diubah atau dihapus.';
+end
+$$;
+create trigger scan_event_tetap before update or delete on scan_event
+  for each row execute function tolak_ubah_log();
+create trigger scan_event_tanpa_truncate before truncate on scan_event
+  for each statement execute function tolak_ubah_log();

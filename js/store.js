@@ -5,13 +5,13 @@
 (function (root) {
   'use strict';
 
-  const KUNCI = 'papan-produksi-jo';
+  const KUNCI = 'tracking-jo';
   const pendengar = new Set();
   let state = null;
   let penanganGalat = () => {};
 
   const valid = (s) =>
-    Boolean(s) && s.versi === root.DataContoh.VERSI_DATA && Array.isArray(s.jo) && Array.isArray(s.mesin);
+    Boolean(s) && s.versi === root.DataContoh.VERSI_DATA && Array.isArray(s.jo) && Array.isArray(s.mesin) && Array.isArray(s.proses);
 
   const dataBaru = () => root.DataContoh.buatDataContoh(new Date());
 
@@ -30,7 +30,9 @@
       const mentah = root.localStorage.getItem(KUNCI);
       if (!mentah) return { state: dataBaru(), pesan: null };
       const tersimpan = JSON.parse(mentah);
-      if (valid(tersimpan)) return { state: tersimpan, pesan: null };
+      // Master selalu dari kode, supaya proses atau mesin baru muncul tanpa mereset JO.
+      const { PROSES, MESIN } = root.DataContoh;
+      if (valid(tersimpan)) return { state: { ...tersimpan, proses: PROSES, mesin: MESIN }, pesan: null };
       return { state: dataBaru(), pesan: 'Format data lama tidak cocok, dipakai data contoh baru.' };
     } catch (err) {
       return { state: dataBaru(), pesan: `Data tersimpan tidak terbaca (${err.message}), dipakai data contoh.` };

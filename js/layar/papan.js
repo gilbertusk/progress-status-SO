@@ -1,4 +1,4 @@
-/* Layar 1: Papan Produksi — untuk semua divisi, tampil di TV atau HP. */
+/* Layar 1: Papan Produksi — posisi semua JO per area, tampil di TV atau HP. */
 (function (root) {
   'use strict';
 
@@ -7,56 +7,32 @@
   const D = root.Domain;
   const Layar = (root.Layar = root.Layar || {});
 
-  const KOLOM = [
-    { id: 'belum-siap', judul: 'Belum siap' },
-    { id: 'antre', judul: 'Antre' },
-    { id: 'cetak', judul: 'Cetak / Tenun' },
-    { id: 'finishing', judul: 'Finishing' },
-    { id: 'qc', judul: 'QC' },
-    { id: 'siap-kirim', judul: 'Siap kirim' },
-  ];
+  const KOLOM = [['belum-siap', 'Belum siap'], ...Object.entries(D.AREA)].map(([id, judul]) => ({ id, judul }));
+  const BARIS_RIWAYAT = 30;
   const INTERVAL_SEGAR_MS = 30000;
-
-  Layar.namaStasiun = (state, id) => (id === D.STASIUN_GUDANG ? 'Gudang & Kirim' : D.namaMesin(state, id));
 
   function cocokCari(kata) {
     const k = kata.trim().toLowerCase();
     if (!k) return () => true;
-    return (jo) => [jo.noJo, jo.noSo, jo.customer, jo.item].some((v) => v.toLowerCase().includes(k));
-  }
-
-  /** noJo → nomor urut di mesinnya (1 = yang sedang di mesin). */
-  function petaUrutan(state, hariIni) {
-    return new Map(
-      state.mesin.flatMap((m) => {
-        const awal = D.joDiMesin(state, m.id) ? 2 : 1;
-        return D.susunAntrean(state, m.id, hariIni).map((jo, i) => [jo.noJo, awal + i]);
-      }),
-    );
+    return (jo) => [jo.noJo, jo.kodeQr, jo.noSo, jo.customer, jo.item].some((v) => v.toLowerCase().includes(k));
   }
 
   const baris = (teks, kelas = '') => h('div', { class: `kartu-baris ${kelas}` }, teks);
 
-  function barisStatus(jo, ctx) {
-    const kolom = D.kolomPapan(jo, ctx.state);
-    if (kolom === 'belum-siap') {
-      return [baris(jo.item), baris(`Kurang: ${D.kurangKesiapan(jo).join(', ')}`, 'teks-bahaya')];
-    }
-    if (kolom === 'siap-kirim') return [baris(jo.item), baris('Lolos QC', 'teks-ok')];
+  const lamaDi = (jo, ctx) => UI.formatDurasi(ctx.nowMs - Date.parse(D.sejakKapan(jo)));
 
+  function barisStatus(jo, ctx) {
+    const status = D.statusJo(jo);
+    if (status === 'belum-siap') return [baris(jo.item), baris(`Kurang: ${D.kurangKesiapan(jo).join(', ')}`, 'teks-bahaya')];
     const l = D.langkahAktif(jo);
-    const mesin = baris(D.namaMesin(ctx.state, l.mesinId));
-    if (l.status === 'jalan') return [mesin, baris(`Jalan ${UI.formatDurasi(D.durasiJalanMs(l, ctx.nowMs))}`, 'teks-ok')];
-    if (l.status === 'berhenti') return [mesin, baris(`Berhenti: ${l.alasanBerhenti}`, 'teks-bahaya')];
-    const n = ctx.urutan.get(jo.noJo);
-    return [mesin, baris(kolom === 'antre' ? `Urutan ${n}` : `Menunggu · urutan ${n}`, 'teks-tegas')];
+    if (status === 'menunggu') return [baris(l.proses), baris(`Menunggu diterima · ${lamaDi(jo, ctx)}`, 'teks-waspada')];
+    const mesin = l.mesinIds.map((id) => D.namaMesin(ctx.state, id)).join(', ');
+    return [baris(mesin || l.proses), baris(`Dikerjakan · ${lamaDi(jo, ctx)}`, 'teks-ok')];
   }
 
   function barisRisiko(jo, ctx) {
     const sisa = D.sisaHari(jo, ctx.hariIni);
-    if (sisa < 0) return baris(`Telat ${-sisa} hari`, 'teks-bahaya');
-    if (ctx.ringkas.berisiko.has(jo.noJo)) return baris('Berisiko telat', 'teks-waspada');
-    return null;
+    return sisa < 0 ? baris(`Telat ${-sisa} hari`, 'teks-bahaya') : null;
   }
 
   function renderKartu(jo, ctx) {
@@ -72,14 +48,8 @@
     );
   }
 
-  function urutkanKolom(daftar, kolomId, ctx) {
-    if (kolomId !== 'antre') return D.urutkanOtomatis(daftar, ctx.hariIni);
-    const mesin = (jo) => D.namaMesin(ctx.state, jo.langkah[0].mesinId);
-    return [...daftar].sort((a, b) => mesin(a).localeCompare(mesin(b)) || ctx.urutan.get(a.noJo) - ctx.urutan.get(b.noJo));
-  }
-
   function renderKolom(kolom, daftar, ctx) {
-    const isi = urutkanKolom(daftar, kolom.id, ctx);
+    const isi = D.urutkanOtomatis(daftar, ctx.hariIni);
     return h(
       'section',
       { class: `kolom kolom-${kolom.id}`, 'aria-label': `${kolom.judul}, ${isi.length} JO` },
@@ -102,8 +72,9 @@
       kotak('JO aktif', ringkas.aktif, 'kpi-utama'),
       kotak('P1 kritis', ringkas.p1, 'kpi-bahaya'),
       kotak('Telat', ringkas.telat, 'kpi-bahaya'),
-      kotak('Berhenti', ringkas.berhenti, 'kpi-waspada'),
-      kotak('Berisiko telat', ringkas.berisiko.size, 'kpi-waspada'),
+      kotak('Menunggu diterima', ringkas.menunggu, 'kpi-waspada'),
+      kotak('Dikerjakan', ringkas.dikerjakan, 'kpi-utama'),
+      kotak('Belum siap', ringkas.belumSiap, 'kpi-waspada'),
     );
   }
 
@@ -141,8 +112,7 @@
         state,
         hariIni,
         nowMs: now.getTime(),
-        urutan: petaUrutan(state, hariIni),
-        ringkas: D.ringkasanPapan(state, now),
+        ringkas: D.ringkasanPapan(state, hariIni),
       };
       const cocok = cocokCari(kata);
       const aktif = state.jo.filter((jo) => !jo.terkirimAt && cocok(jo));
@@ -155,7 +125,7 @@
           h(
             'div',
             { class: 'kolom-wadah' },
-            KOLOM.map((k) => renderKolom(k, aktif.filter((jo) => D.kolomPapan(jo, state) === k.id), ctx)),
+            KOLOM.map((k) => renderKolom(k, aktif.filter((jo) => D.kolomPapan(jo) === k.id), ctx)),
           ),
         ].filter(Boolean),
       );
@@ -180,19 +150,42 @@
 
   // ------------------------------------------------------------ detail JO
 
-  function infoUmum(jo, hariIni) {
-    const p = D.hitungPrioritas(jo, hariIni);
-    const sumber = jo.pentingTL === null ? 'pengajuan Sales' : 'keputusan TL PPIC';
+  const PILIHAN_PENTING = [['sales', 'Ikut pengajuan Sales', null], ['ya', 'Penting', true], ['tidak', 'Tidak penting', false]];
+
+  function pilihPenting(jo, app) {
+    const kini = PILIHAN_PENTING.find(([, , nilai]) => nilai === jo.pentingPpic)[0];
+    return h(
+      'select',
+      {
+        class: 'input',
+        'aria-label': 'Keputusan penting oleh PPIC',
+        onchange: async (e) => {
+          const el = e.target;
+          const [, , nilai] = PILIHAN_PENTING.find(([id]) => id === el.value);
+          el.disabled = true;
+          const ok = await app.aksi('aturPenting', { noJo: jo.noJo, nilai }, `Prioritas ${jo.noJo} diperbarui.`);
+          el.disabled = false;
+          if (!ok) el.value = kini;
+        },
+      },
+      PILIHAN_PENTING.map(([id, label]) => h('option', { value: id, selected: id === kini }, label)),
+    );
+  }
+
+  function infoUmum(jo, hariIni, app) {
+    const sumber = jo.pentingPpic === null ? 'pengajuan Sales' : 'keputusan PPIC';
     const alasan = `${D.isPenting(jo) ? 'Penting' : 'Tidak penting'} (${sumber}) · ${
       D.isMendesak(jo, hariIni) ? 'mendesak' : 'belum mendesak'
     }`;
+    const bolehUbah = D.boleh(app.pengguna(), 'prioritas') && !jo.terkirimAt;
     const pasangan = [
       ['No. SO', jo.noSo],
       ['Customer', jo.customer],
       ['Qty order', `${UI.formatAngka(jo.qty)} pcs`],
       ['Tanggal kirim', `${UI.formatTanggal(jo.tglKirim)} (${UI.teksSisaHari(D.sisaHari(jo, hariIni))})`],
-      ['Prioritas', [UI.badgePrioritas(p), ` ${alasan}`]],
-    ];
+      ['Prioritas', [UI.badgePrioritas(D.hitungPrioritas(jo, hariIni)), ` ${alasan}`]],
+      bolehUbah ? ['Keputusan PPIC', pilihPenting(jo, app)] : null,
+    ].filter(Boolean);
     return h('dl', { class: 'daftar-info' }, pasangan.map(([k, v]) => [h('dt', null, k), h('dd', null, v)]));
   }
 
@@ -204,19 +197,18 @@
       input.checked = !input.checked;
       return;
     }
-    const state = app.state();
-    const jo = state.jo.find((j) => j.noJo === noJo);
-    if (D.isSiap(jo)) UI.toast(`${noJo} lengkap, masuk antrean ${D.namaMesin(state, jo.langkah[0].mesinId)}.`);
+    const jo = app.state().jo.find((j) => j.noJo === noJo);
+    if (jo && D.isSiap(jo)) UI.toast(`${noJo} siap. Serahkan ke ${D.AREA[jo.langkah[0].tahap]}.`);
   }
 
   function bagianKesiapan(jo, app) {
-    const terkunci = jo.langkah.some((l) => l.status !== 'menunggu');
+    const terkunci = jo.langkah.some((l) => l.status !== 'menunggu') || !D.boleh(app.pengguna(), 'kesiapan');
     return h(
       'section',
       { class: 'detail-bagian' },
       h('h3', null, 'Kesiapan'),
       !terkunci && !D.isSiap(jo)
-        ? h('p', { class: 'catatan' }, 'Daftar Kejar: centang yang sudah lengkap. Begitu lengkap semua, JO otomatis masuk antrean.')
+        ? h('p', { class: 'catatan' }, 'Centang yang sudah lengkap. Plat/film tercentang otomatis saat area Plat melakukan SERAH.')
         : null,
       h(
         'div',
@@ -238,16 +230,16 @@
     );
   }
 
-  function teksLangkah(l, nowMs) {
-    if (l.status === 'selesai') {
-      return `Selesai · baik ${UI.formatAngka(l.qtyBaik)}, reject ${UI.formatAngka(l.qtyReject)}`;
-    }
-    if (l.status === 'jalan') return `Jalan ${UI.formatDurasi(D.durasiJalanMs(l, nowMs))} · ${l.operator}`;
-    if (l.status === 'berhenti') return `Berhenti: ${l.alasanBerhenti} · ${l.operator}`;
-    return 'Menunggu';
+  function teksLangkah(l, state) {
+    if (l.status === 'menunggu') return 'Menunggu';
+    const mesin = l.mesinIds.length ? ` · ${l.mesinIds.map((id) => D.namaMesin(state, id)).join(', ')}` : '';
+    const terima = `diterima ${UI.formatWaktu(l.diterimaAt)} oleh ${l.diterimaOleh}`;
+    if (l.status === 'dikerjakan') return `Dikerjakan${mesin} · ${terima}`;
+    const qty = l.qtyBaik === null ? '' : ` · baik ${UI.formatAngka(l.qtyBaik)}, reject ${UI.formatAngka(l.qtyReject)}`;
+    return `Selesai${mesin} · ${terima} · diserahkan ${UI.formatWaktu(l.selesaiAt)} oleh ${l.diserahkanOleh}${qty}`;
   }
 
-  function bagianAlur(jo, state, nowMs) {
+  function bagianAlur(jo, state) {
     return h(
       'section',
       { class: 'detail-bagian' },
@@ -261,7 +253,7 @@
             'li',
             { class: `alur-langkah status-${l.status}` },
             h('strong', null, l.proses),
-            ` · ${D.namaMesin(state, l.mesinId)} — ${teksLangkah(l, nowMs)}`,
+            ` — ${teksLangkah(l, state)}`,
           ),
         ),
       ),
@@ -270,14 +262,15 @@
   }
 
   function teksRiwayat(r, state) {
-    const bagian = [D.AKSI_LABEL[r.aksi], Layar.namaStasiun(state, r.stasiunId), r.operator];
-    if (r.alasan) bagian.push(r.alasan);
+    const bagian = [`${r.ditolak ? 'DITOLAK ' : ''}${D.AKSI_LABEL[r.aksi]}`, r.proses === D.AREA[r.area] ? null : r.proses, D.AREA[r.area], r.oleh];
+    if (r.ditolak) return [...bagian, r.alasan].filter(Boolean).join(' · ');
+    if (r.mesinIds.length) bagian.push(r.mesinIds.map((id) => D.namaMesin(state, id)).join(', '));
     if (r.qtyBaik !== null) bagian.push(`baik ${UI.formatAngka(r.qtyBaik)}, reject ${UI.formatAngka(r.qtyReject)}`);
-    return bagian.join(' · ');
+    return bagian.filter(Boolean).join(' · ');
   }
 
   function bagianRiwayat(jo, state) {
-    const catatan = state.riwayat.filter((r) => r.noJo === jo.noJo).slice(-12).reverse();
+    const catatan = state.riwayat.filter((r) => r.noJo === jo.noJo).slice(-BARIS_RIWAYAT).reverse();
     return h(
       'section',
       { class: 'detail-bagian' },
@@ -286,7 +279,7 @@
         ? h(
             'ul',
             { class: 'riwayat' },
-            catatan.map((r) => h('li', null, h('time', { datetime: r.at }, UI.formatWaktu(r.at)), teksRiwayat(r, state))),
+            catatan.map((r) => h('li', { class: r.ditolak ? 'riwayat-ditolak' : '' }, h('time', { datetime: r.at }, UI.formatWaktu(r.at)), teksRiwayat(r, state))),
           )
         : h('p', { class: 'catatan' }, 'Belum ada scan.'),
     );
@@ -309,6 +302,7 @@
       { class: 'detail-bagian' },
       h('h3', null, 'Dokumen JO (PDF)'),
       h('dl', { class: 'daftar-info' }, pasangan.map(([k, v]) => [h('dt', null, k), h('dd', null, v)])),
+      UI.tabelRincian(d.rincian),
       d.material.length
         ? h(
             'ul',
@@ -326,17 +320,27 @@
       UI.toast(`JO ${noJo} tidak ditemukan.`, 'galat');
       return;
     }
-    const now = app.now();
     UI.bukaDialog({
       judul: `${jo.noJo} · ${jo.item}`,
       kelas: 'dialog-detail',
       isi: [
-        infoUmum(jo, D.tanggalKey(now)),
+        infoUmum(jo, app.hariIni(), app),
         bagianKesiapan(jo, app),
         bagianDokumen(jo),
-        bagianAlur(jo, state, now.getTime()),
+        bagianAlur(jo, state),
         bagianRiwayat(jo, state),
       ],
+      aksi: D.boleh(app.pengguna(), 'inputJo')
+        ? [
+            {
+              label: 'Tampilkan QR',
+              onKlik: (tutup) => {
+                tutup();
+                Layar.bukaSlip(jo);
+              },
+            },
+          ]
+        : [],
     });
   };
 

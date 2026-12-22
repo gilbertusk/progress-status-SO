@@ -87,7 +87,7 @@
 
 .langkah-baris {
   display: grid;
-  grid-template-columns: 28px 1fr 1fr 40px;
+  grid-template-columns: 28px 1fr 40px;
   gap: 8px;
   align-items: center;
   counter-increment: langkah;
@@ -142,145 +142,6 @@
   font-size: 1.05rem;
 }
 
-/* ------------------------------------------------------------- antrean */
-
-.pilih-mesin {
-  min-height: 36px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: var(--radius-kecil);
-  background: #fff;
-  color: var(--navy-900);
-  font-weight: 700;
-}
-
-.info-bar {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 14px;
-  padding: 10px 14px;
-  border-radius: var(--radius-kecil);
-  font-weight: 600;
-}
-
-.info-ok { background: #e7f3e8; color: #1f5a22; }
-.info-waspada { background: #fff3dc; color: #6b4000; }
-
-.tabel-wadah {
-  overflow-x: auto;
-}
-
-.tabel {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.tabel th {
-  padding: 10px 12px;
-  background: #e9edf1;
-  font-size: 0.85rem;
-  text-align: left;
-  white-space: nowrap;
-}
-
-.tabel td {
-  padding: 12px;
-  border-bottom: 1px solid var(--garis-lembut);
-  vertical-align: middle;
-}
-
-.tabel .angka {
-  text-align: right;
-}
-
-.baris-dimesin td {
-  background: #eef7ee;
-}
-
-.baris-berisiko td {
-  background: #fdeceb;
-}
-
-.baris-berisiko td:first-child {
-  box-shadow: inset 4px 0 0 var(--bahaya);
-}
-
-.sub {
-  display: block;
-  color: var(--redup);
-  font-size: 0.76rem;
-}
-
-.chip {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.chip-jalan { background: #dcefdc; color: #1f5a22; }
-.chip-berhenti { background: #fbdcdc; color: #8f1717; }
-.chip-siap { background: #e3e8ed; color: #33465a; }
-.chip-risiko { background: var(--bahaya); color: #fff; }
-
-.geser {
-  display: inline-flex;
-  gap: 4px;
-}
-
-.geser .tombol-ikon {
-  border: 1.5px solid var(--garis);
-  background: #fff;
-}
-
-.geser .tombol-ikon:hover:not(:disabled) {
-  background: var(--navy-100);
-}
-
-.geser .tombol-ikon:disabled {
-  opacity: 0.3;
-  cursor: not-allowed;
-}
-
-.aksi-antrean {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin-top: 16px;
-}
-
-.aksi-antrean .tombol {
-  min-height: 56px;
-  font-size: 1.05rem;
-}
-
-.form-alasan {
-  margin-top: 16px;
-  padding: 14px;
-  border-radius: var(--radius);
-  background: #fff8e8;
-  box-shadow: inset 0 0 0 1.5px #f1d79e;
-}
-
-.form-alasan textarea {
-  min-height: 70px;
-  resize: vertical;
-}
-
-.log-urutan {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--redup);
-  font-size: 0.85rem;
-}
-
-.log-urutan li + li {
-  margin-top: 6px;
-}
-
 .kosong {
   padding: 24px;
   color: var(--redup);
@@ -307,15 +168,25 @@
 }
 
 .slip-qr {
-  display: grid;
-  place-items: center;
   flex: none;
-  width: 120px;
-  height: 120px;
-  overflow-wrap: anywhere;
-  border: 2px dashed var(--teks);
-  font-size: var(--teks-kecil);
-  text-align: center;
+  width: 170px;
+}
+
+.slip-qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.slip-kode {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.slip-rute {
+  padding-top: 10px;
+  border-top: 1px solid var(--garis);
+  font-weight: 600;
 }
 
 .slip-no {
@@ -499,8 +370,7 @@ body.belum-masuk .nav-layar {
    Harus di akhir file ini: dasar.css dimuat lebih dulu, jadi aturan di sana kalah. */
 
 @media (max-width: 640px) {
-  .form-grid,
-  .aksi-antrean {
+  .form-grid {
     grid-template-columns: 1fr;
   }
 }
